@@ -26,7 +26,7 @@ import AddOutlined from '@mui/icons-material/AddOutlined';
 import DeleteOutline from '@mui/icons-material/DeleteOutlined';
 import { useCustomer, type Customer } from '../../api/customers';
 import { uploadDocuments, useOrder, useProductSuggestions, useSaveOrder, type OrderInput } from '../../api/orders';
-import { advanceFromPercent, CURRENCIES, lineTotal, parseNum, round2, sum } from '../../lib/money';
+import { advanceFromPercent, CURRENCIES, currencyLabel, currencySymbol, lineTotal, parseNum, round2, sum } from '../../lib/money';
 import { formatMoney } from '../../lib/format';
 import { fieldErrors, formError } from '../../lib/formErrors';
 import PageHeader from '../../components/PageHeader';
@@ -239,6 +239,7 @@ export default function OrderFormPage() {
   }
 
   const money = (v: number) => formatMoney(v, currency);
+  const symbol = currencySymbol(currency);
   const submitting = save.isPending || uploading;
 
   return (
@@ -295,11 +296,20 @@ export default function OrderFormPage() {
                         slotProps={{ inputLabel: { shrink: true } }}
                       />
                     </Grid>
-                    {CURRENCIES.length > 1 && <Grid size={{ xs: 5, sm: 3 }}>
-                      <TextField select label="Currency" value={currency} onChange={(e) => setCurrency(e.target.value)}>
-                        {CURRENCIES.map((c) => (
+                    {CURRENCIES.length > 1 && <Grid size={{ xs: 12, sm: 3 }}>
+                      <TextField
+                        select
+                        label="Currency"
+                        required
+                        value={currency}
+                        onChange={(e) => setCurrency(e.target.value)}
+                        error={!!errors.currency}
+                        helperText={errors.currency ?? 'All amounts on this order'}
+                      >
+                        {/* An order saved in a currency that is no longer offered still shows it. */}
+                        {[...CURRENCIES, ...((CURRENCIES as readonly string[]).includes(currency) ? [] : [currency])].map((c) => (
                           <MenuItem key={c} value={c}>
-                            {c}
+                            {currencyLabel(c)}
                           </MenuItem>
                         ))}
                       </TextField>
@@ -389,7 +399,7 @@ export default function OrderFormPage() {
                           )}
                           <Grid size={{ xs: 12, sm: 6 }}>
                             <NumberField
-                              label={`Unit price (₹ per ${item.unit})`}
+                              label={`Unit price (${symbol} per ${item.unit})`}
                               required
                               value={item.unitPrice}
                               onChange={(ev) => updateItem(item.key, { unitPrice: ev.target.value })}
@@ -431,7 +441,7 @@ export default function OrderFormPage() {
                   </Grid>
                   <Grid size={{ xs: 12, sm: 8 }}>
                     <NumberField
-                      label="Advance amount (₹)"
+                      label={`Advance amount (${symbol})`}
                       value={advanceOverride ?? String(totals.auto)}
                       onChange={(e) => setAdvanceOverride(e.target.value)}
                       error={!!errors.advanceAmount || !!errors.balanceAmount}
@@ -477,7 +487,7 @@ export default function OrderFormPage() {
                       <Grid container spacing={2} sx={{ mt: 1 }}>
                         <Grid size={{ xs: 12, sm: 6 }}>
                           <NumberField
-                            label="Amount received (₹)"
+                            label={`Amount received (${symbol})`}
                             required
                             value={adv.amount}
                             onChange={(e) => setAdv({ ...adv, amount: e.target.value })}

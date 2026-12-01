@@ -15,9 +15,11 @@ const PLUM = '#6B2170';
 const GREY = '#6B7280';
 const LINE = '#E3DFEA';
 
-// Built-in PDF fonts have no ₹ glyph, so amounts print as "INR 1,20,000.00".
-const inr = (v: unknown) => Number(v ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const money = (v: unknown, cur = 'INR') => `${cur} ${inr(v)}`;
+// Built-in PDF fonts have no ₹ glyph, so amounts print with the code: "INR 1,20,000.00", "USD 120,000.00".
+// Rupees group the Indian way (lakh, crore); dollars and euros the international way.
+const num = (v: unknown, cur: string) =>
+  Number(v ?? 0).toLocaleString(cur === 'INR' ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (v: unknown, cur: string) => `${cur} ${num(v, cur)}`;
 const qty = (v: unknown) => Number(v).toLocaleString('en-IN', { maximumFractionDigits: 3 });
 const date = (d: string | null) => (d ? new Date(`${d.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '—');
 
@@ -29,19 +31,40 @@ function under1000(n: number): string {
   const rest = r < 20 ? ONES[r] : `${TENS[Math.floor(r / 10)]}${r % 10 ? ` ${ONES[r % 10]}` : ''}`;
   return [h ? `${ONES[h]} Hundred` : '', rest].filter(Boolean).join(' ');
 }
-/** Indian numbering: crore, lakh, thousand. */
-function inWords(amount: number): string {
-  let n = Math.floor(amount);
-  const paise = Math.round((amount - n) * 100);
-  if (n === 0 && paise === 0) return 'Zero Rupees Only';
+const INDIAN = [[1e7, 'Crore'], [1e5, 'Lakh'], [1e3, 'Thousand']] as const;
+const INTERNATIONAL = [[1e12, 'Trillion'], [1e9, 'Billion'], [1e6, 'Million'], [1e3, 'Thousand']] as const;
+/** A whole number in words. Indian numbering (crore, lakh) or international (million, billion). */
+function wholeInWords(value: number, indian: boolean): string {
+  let n = value;
+  if (n === 0) return 'Zero';
   const parts: string[] = [];
-  for (const [size, name] of [[1e7, 'Crore'], [1e5, 'Lakh'], [1e3, 'Thousand']] as const) {
+  for (const [size, name] of indian ? INDIAN : INTERNATIONAL) {
     const q = Math.floor(n / size);
-    if (q) parts.push(`${q >= 1000 ? inWords(q).replace(/ Rupees Only$/, '') : under1000(q)} ${name}`);
+    if (q) parts.push(`${q >= 1000 ? wholeInWords(q, indian) : under1000(q)} ${name}`);
     n %= size;
   }
   if (n) parts.push(under1000(n));
-  return `${parts.join(' ') || 'Zero'} Rupees${paise ? ` and ${under1000(paise)} Paise` : ''} Only`;
+  return parts.join(' ');
+}
+
+/** How each currency is written out: [one, many] for the main unit and for the hundredth. */
+const WORDS: Record<string, { major: [string, string]; minor: [string, string]; indian: boolean }> = {
+  INR: { major: ['Rupee', 'Rupees'], minor: ['Paisa', 'Paise'], indian: true },
+  USD: { major: ['US Dollar', 'US Dollars'], minor: ['Cent', 'Cents'], indian: false },
+  EUR: { major: ['Euro', 'Euros'], minor: ['Cent', 'Cents'], indian: false },
+};
+/** "One Lakh Twenty Thousand Rupees Only", "Twelve Thousand US Dollars and Fifty Cents Only". */
+export function inWords(amount: number, currency: string): string {
+  const w = WORDS[currency];
+  if (!w) return money(amount, currency);
+  let whole = Math.floor(amount);
+  let hundredths = Math.round((amount - whole) * 100);
+  if (hundredths === 100) {
+    whole += 1;
+    hundredths = 0;
+  }
+  const minor = hundredths ? ` and ${under1000(hundredths)} ${w.minor[hundredths === 1 ? 0 : 1]}` : '';
+  return `${wholeInWords(whole, w.indian)} ${w.major[whole === 1 ? 0 : 1]}${minor} Only`;
 }
 
 pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
@@ -162,7 +185,7 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
     }
     if (i % 2) doc.rect(L, y, W, h).fill('#FAF8FC');
     let x = L;
-    const cells = [String(i + 1), '', qty(it.quantity), String(it.unit), inr(it.unit_price), inr(it.line_total)];
+    const cells = [String(i + 1), '', qty(it.quantity), String(it.unit), num(it.unit_price, o.currency), num(it.line_total, o.currency)];
     cols.forEach((c, ci) => {
       if (ci === 1) {
         doc.fillColor('#111827').font('Helvetica-Bold').fontSize(9).text(String(it.product_name), x + 6, y + 6, { width: c.w - 12 });
@@ -194,7 +217,7 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
     doc.text(v, tx + W / 4, y + 2, { width: W / 4 - 8, align: 'right' });
     y += bold ? 24 : 16;
   }
-  doc.fillColor(GREY).font('Helvetica-Oblique').fontSize(8.5).text(`Amount in words: ${o.currency === 'INR' ? inWords(total) : `${o.currency} ${inr(total)}`}`, L, y + 4, { width: W });
+  doc.fillColor(GREY).font('Helvetica-Oblique').fontSize(8.5).text(`Amount in words: ${inWords(total, String(o.currency))}`, L, y + 4, { width: W });
   y = doc.y + 14;
 
   const section = (head: string, body: string | null) => {

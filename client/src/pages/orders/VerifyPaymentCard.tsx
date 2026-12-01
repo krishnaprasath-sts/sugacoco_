@@ -22,7 +22,7 @@ import type { OrderDetail } from '../../api/orders';
 import { useVerifyPayment } from '../../api/payments';
 import { fieldErrors, formError } from '../../lib/formErrors';
 import { formatDate, formatMoney } from '../../lib/format';
-import { parseNum } from '../../lib/money';
+import { currencySymbol, parseNum } from '../../lib/money';
 import { useToast } from '../../components/useToast';
 import { apiUrl } from '../../lib/api';
 
@@ -127,7 +127,7 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
         <Grid container spacing={2}>
           <Grid size={12}>
             <TextField
-              label="Amount credited in bank (₹)"
+              label={`Amount credited in bank (${currencySymbol(order.currency)})`}
               value={values.amountReceived}
               onChange={set('amountReceived')}
               error={!!errors.amountReceived}

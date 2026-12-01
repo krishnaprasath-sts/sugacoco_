@@ -73,11 +73,20 @@ export function useDismissNotification() {
 }
 
 export type MoneyFigure = { amount: string; count: number };
-export type MoneySummary = Record<'receivedToday' | 'receivedMonth' | 'pendingAdvance' | 'pendingBalance' | 'outstanding' | 'balanceDue', MoneyFigure>;
+/** The figures for one currency. */
+export type MoneySummary = { currency: string } & Record<
+  'receivedToday' | 'receivedMonth' | 'pendingAdvance' | 'pendingBalance' | 'outstanding' | 'balanceDue',
+  MoneyFigure
+>;
 
-export const useMoneySummary = () =>
+/**
+ * One entry per currency in use (never empty: the default currency when there is nothing yet).
+ * `enabled: false` for people who may not see prices: the server refuses them, so it is not asked.
+ */
+export const useMoneySummary = (enabled = true) =>
   useQuery({
     queryKey: ['accounts', 'money-summary'],
-    queryFn: () => api<MoneySummary>('/summary/money'),
+    queryFn: () => api<{ byCurrency: MoneySummary[] }>('/summary/money'),
     refetchInterval: 60_000,
+    enabled,
   });

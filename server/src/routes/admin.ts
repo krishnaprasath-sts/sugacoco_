@@ -4,12 +4,13 @@ import type { RowDataPacket } from 'mysql2';
 import { RECEIVED } from '../services/received.js';
 import { pool } from '../db/pool.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { stripPricing } from '../services/orders.js';
 import { STATUS_OWNER, type OrderStatus } from '../workflow/statuses.js';
 
 export const adminRouter = Router();
 adminRouter.use(requireAuth, requirePermission('overview.view'));
 
-adminRouter.get('/summary', async (_req, res) => {
+adminRouter.get('/summary', async (req, res) => {
   const [statusRows] = await pool.query<RowDataPacket[]>('SELECT status, COUNT(*) AS n FROM orders GROUP BY status');
   const counts = Object.fromEntries(statusRows.map((r) => [r.status, Number(r.n)])) as Partial<Record<OrderStatus, number>>;
   const pendingByDept: Record<string, number> = {};
@@ -34,17 +35,19 @@ adminRouter.get('/summary', async (_req, res) => {
      FROM payments p JOIN orders o ON o.id = p.order_id
      WHERE p.status = 'PENDING' AND o.status <> 'CANCELLED' GROUP BY p.currency, p.payment_type`,
   );
+  // Order counts are for everyone with the overview; the money is only for people who may see prices.
+  const pricing = req.user!.canViewPricing;
   res.json({
     counts,
     pendingByDept,
-    money: money.map((m) => ({
+    money: !pricing ? [] : money.map((m) => ({
       currency: m.currency,
       orders: Number(m.orders),
       totalValue: Number(m.totalValue).toFixed(2),
       received: Number(m.received).toFixed(2),
       outstanding: Number(m.outstanding).toFixed(2),
     })),
-    pendingVerification: pendingVerification.map((p) => ({ ...p, n: Number(p.n), amount: String(p.amount) })),
+    pendingVerification: !pricing ? [] : pendingVerification.map((p) => ({ ...p, n: Number(p.n), amount: String(p.amount) })),
   });
 });
 
@@ -75,5 +78,6 @@ adminRouter.get('/cancellations', async (req, res) => {
      LIMIT ? OFFSET ?`,
     [pageSize, (page - 1) * pageSize],
   );
-  res.json({ cancellations: rows, total: Number(count.n), page, pageSize });
+  const cancellations = req.user!.canViewPricing ? rows : rows.map((r) => stripPricing(r, ['totalValue']));
+  res.json({ cancellations, total: Number(count.n), page, pageSize });
 });

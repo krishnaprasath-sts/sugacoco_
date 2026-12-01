@@ -27,5 +27,13 @@ export function sameAmount(a: number, b: number): boolean {
 /** Fixed 2-decimal string for DECIMAL columns. */
 export const toDecimal = (v: number) => v.toFixed(2);
 
-/** All amounts are in Indian Rupees (client request). Add codes here to allow more. */
-export const CURRENCIES = ['INR'] as const;
+/**
+ * Currencies an order can be in (same list as client/src/lib/money.ts). The first one is the default.
+ * Amounts in different currencies are never added together: totals are always worked out per currency.
+ */
+export const CURRENCIES = ['INR', 'USD', 'EUR'] as const;
+
+const SYMBOL: Record<string, string> = { INR: '₹', USD: '$', EUR: '€' };
+/** "₹1,000.00" style text for messages. An unknown code prints as "XXX 1000.00". */
+export const moneyText = (amount: number, currency: string) =>
+  SYMBOL[currency] ? `${SYMBOL[currency]}${toDecimal(amount)}` : `${currency} ${toDecimal(amount)}`;

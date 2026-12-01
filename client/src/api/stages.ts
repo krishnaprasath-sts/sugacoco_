@@ -344,7 +344,8 @@ export const useOrdersReport = (qs: string) =>
       total: number;
       page: number;
       pageSize: number;
-      totals: { currency: string; orders: number; totalValue: string; received: string; outstanding: string }[];
+      /** Per currency. `orders` counts every order listed; `cancelled` of them are not in the money figures. */
+      totals: { currency: string; orders: number; cancelled: number; totalValue: string; received: string; outstanding: string }[];
     }>(`/reports/orders?${qs}`) });
 export const useCustomersReport = () =>
   useQuery({ queryKey: ['reports', 'customers'], queryFn: () => api<{ customers: ReportCustomer[] }>('/reports/customers') });

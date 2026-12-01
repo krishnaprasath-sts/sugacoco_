@@ -10,7 +10,7 @@ import { parse } from '../middleware/validate.js';
 import { audit, diff } from '../services/audit.js';
 import { getOrderDetail, getOrderRow, salesCanEdit, stripPricing } from '../services/orders.js';
 import { changeStatus, lockOrder, recordStatus } from '../services/workflow.js';
-import { advanceFromPercent, CURRENCIES, lineTotal, round2, sameAmount, sum, toDecimal } from '../lib/money.js';
+import { advanceFromPercent, CURRENCIES, lineTotal, moneyText, round2, sameAmount, sum, toDecimal } from '../lib/money.js';
 import { ORDER_STATUSES, type OrderStatus } from '../workflow/statuses.js';
 import { amount, optionalDate, quantity, requiredDate, unitPrice } from '../lib/validation.js';
 import { availableCredit } from '../services/credit.js';
@@ -269,17 +269,26 @@ ordersRouter.patch('/:id', requirePermission('orders.create'), async (req, res) 
         throw new HttpError(409, 'This order can no longer be edited (advance payment already approved or order moved on)');
       }
       // Read credit inside the lock so a credit verified at the same moment can't give wrong totals.
-      const [[locked]] = await conn.query<RowDataPacket[]>('SELECT customer_id, credit_applied_amount FROM orders WHERE id = ?', [id]);
-      if (locked.customer_id !== input.customerId) {
+      const [[locked]] = await conn.query<RowDataPacket[]>('SELECT customer_id, currency, credit_applied_amount FROM orders WHERE id = ?', [id]);
+      const customerChanged = locked.customer_id !== input.customerId;
+      const currencyChanged = locked.currency !== input.currency;
+      if (customerChanged || currencyChanged) {
+        // Credit belongs to one customer and one currency, so neither can change once credit is used here.
         const [[used]] = await conn.query<RowDataPacket[]>(
           `SELECT COUNT(*) AS n FROM customer_credits WHERE applied_order_id = ? AND entry_type = 'APPLIED' AND status IN ('PENDING','VERIFIED')`,
           [id],
         );
         if (used.n > 0) {
           throw new HttpError(400, 'Please check the highlighted fields', {
-            fields: { customerId: "This order uses the customer's credit, so the customer can't be changed" },
+            fields: customerChanged
+              ? { customerId: "This order uses the customer's credit, so the customer can't be changed" }
+              : { currency: "This order uses the customer's credit, so the currency can't be changed" },
           });
         }
+      }
+      // An advance still waiting for Accounts follows the order's currency (past, rejected payments keep theirs).
+      if (currencyChanged) {
+        await conn.query("UPDATE payments SET currency = ? WHERE order_id = ? AND status = 'PENDING'", [input.currency, id]);
       }
       const calc = calculate(input, Number(locked.credit_applied_amount));
       await conn.query(
@@ -379,7 +388,7 @@ ordersRouter.post('/:id/credit-applications', requirePermission('payments.record
     const [[order]] = await conn.query<RowDataPacket[]>('SELECT customer_id, currency, balance_amount FROM orders WHERE id = ?', [id]);
     const available = await availableCredit(conn, order.customer_id, order.currency, { includePending: true, lock: true });
     const fields: Record<string, string> = {};
-    if (body.amount > available + 0.005) fields.amount = `Only ₹${toDecimal(Math.max(0, available))} is available`;
+    if (body.amount > available + 0.005) fields.amount = `Only ${moneyText(Math.max(0, available), order.currency)} is available`;
     if (body.amount > Number(order.balance_amount) + 0.005) fields.amount = 'Cannot be more than the balance receivable';
     if (Object.keys(fields).length) throw new HttpError(400, 'Please check the highlighted fields', { fields });
 

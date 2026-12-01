@@ -20,17 +20,18 @@ import HourglassEmptyOutlined from '@mui/icons-material/HourglassEmptyOutlined';
 import AccountBalanceWalletOutlined from '@mui/icons-material/AccountBalanceWalletOutlined';
 import BlockOutlined from '@mui/icons-material/BlockOutlined';
 import { useMe } from '../../auth/useAuth';
-import { DEPARTMENT_LABEL as ROLE_LABEL, type Department } from '../../auth/roles';
+import { can, DEPARTMENT_LABEL as ROLE_LABEL, type Department } from '../../auth/roles';
 import { useMemo } from 'react';
-import { useAdminSummary, useCancellations, usePendingActions } from '../../api/stages';
+import { useAdminSummary, useCancellations, usePendingActions, type CancellationRow } from '../../api/stages';
 import ListPagination from '../../components/ListPagination';
 import { usePaged } from '../../lib/usePaged';
 import { usePageSize } from '../../lib/pageSize';
 import { useOrders } from '../../api/orders';
 import { STATUS, type OrderStatus } from '../../workflow/statuses';
-import { formatDateTime, formatMoney } from '../../lib/format';
+import { formatDateTime, formatMoney, formatMoneyWhole } from '../../lib/format';
+import { currencySymbol } from '../../lib/money';
 import PageHeader from '../../components/PageHeader';
-import { useMoneySummary } from '../../api/notifications';
+import { CurrencySwitch, useMoneyFigures } from '../../components/MoneySummary';
 import { BarList, DonutChart, SERIES, type Slice } from '../../components/Charts';
 import StatCard from '../../components/StatCard';
 import StatusChip from '../../components/StatusChip';
@@ -46,15 +47,17 @@ const DEPTS: Department[] = ['SALES', 'ACCOUNTS', 'QC', 'PACKAGING', 'DOCUMENTAT
 const PAYMENT_STAGES: OrderStatus[] = ['AWAITING_ADVANCE_VERIFICATION', 'AWAITING_BALANCE_VERIFICATION'];
 const PRODUCTION_STAGES: OrderStatus[] = ['AWAITING_QC', 'QC_IN_PROGRESS', 'WAITING_FOR_MATERIALS', 'AWAITING_QUALITY_CHECK', 'AWAITING_PACKAGING', 'PACKAGING_IN_PROGRESS', 'PACKAGING_ON_HOLD', 'PACKAGING_ISSUE'];
 const SHIPPING_STAGES: OrderStatus[] = ['READY_FOR_DOCUMENTATION', 'DOCUMENTATION_IN_PROGRESS', 'BALANCE_REJECTED', 'AWAITING_DOCUMENT_RELEASE'];
-// Whole rupees so big numbers fit; exact paise are on the order pages.
-const rupees = (v?: string) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number(v ?? 0));
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const sumOf =(counts: Partial<Record<OrderStatus, number>>, statuses: OrderStatus[]) => statuses.reduce((n, s) => n + (counts[s] ?? 0), 0);
 
 export function AdminOverviewPage() {
   const { data: me } = useMe();
   const { data, isPending, error, refetch } = useAdminSummary();
-  const { data: money, isPending: moneyPending } = useMoneySummary();
+  // Money tiles and the "Money in and due" chart show one currency at a time (INR / USD / EUR are never added up).
+  // Someone can have the overview without "See prices and payments": they get the order counts, not the money.
+  const showMoney = !!me?.canViewPricing;
+  const { money, isPending: moneyPending, currency, currencies, setCurrency } = useMoneyFigures(showMoney);
+  const rupees = (v?: string) => formatMoneyWhole(v, currency); // whole units so big numbers fit
   const recent = useOrders({ pageSize: 8 }, { enabled: SHOW_LATEST_ACTIVITY });
   const c = data?.counts ?? {};
   const open = Object.entries(c).filter(([s]) => s !== 'CLOSED' && s !== 'CANCELLED').reduce((n, [, v]) => n + (v ?? 0), 0);
@@ -76,13 +79,28 @@ export function AdminOverviewPage() {
     <Box>
       <PageHeader overline={`Welcome back, ${me?.name ?? ''}`} title="Overview" />
       {error && <ErrorState error={error} onRetry={() => refetch()} />}
+      {currencies.length > 1 && (
+        <Stack direction="row" spacing={1.5} sx={{ mb: 1.5, alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
+          <Typography variant="body2" sx={{ color: 'text.secondary' }}>Show amounts in</Typography>
+          <CurrencySwitch currencies={currencies} value={currency} onChange={setCurrency} />
+        </Stack>
+      )}
       {/* Only the headline numbers as tiles; the breakdowns are charts below. */}
       <Grid container spacing={2.5} sx={{ mb: 3 }}>
         {[
-          { label: 'Open orders', color: 'violet' as const, icon: <ReceiptLongOutlined />, value: open, to: '/admin/orders', loading: isPending },
-          { label: 'Received this month', color: 'green' as const, icon: <CalendarMonthOutlined />, value: rupees(money?.receivedMonth.amount), hint: plural(money?.receivedMonth.count ?? 0, 'payment'), loading: moneyPending },
-          { label: 'Waiting for verification', color: 'pink' as const, icon: <HourglassEmptyOutlined />, value: rupees(String(pendingAmount)), hint: `${plural(pendingCount, 'payment')} with Accounts`, to: '/admin/pending', loading: moneyPending },
-          { label: 'Total outstanding', color: 'teal' as const, icon: <AccountBalanceWalletOutlined />, value: rupees(money?.outstanding.amount), hint: `${plural(money?.outstanding.count ?? 0, 'open order')}`, loading: moneyPending },
+          { label: 'Open orders', color: 'violet' as const, icon: <ReceiptLongOutlined />, value: open, to: can(me, 'orders.view_all') ? '/admin/orders' : undefined, loading: isPending },
+          ...(showMoney
+            ? [
+                { label: 'Received this month', color: 'green' as const, icon: <CalendarMonthOutlined />, value: rupees(money?.receivedMonth.amount), hint: plural(money?.receivedMonth.count ?? 0, 'payment'), loading: moneyPending },
+                { label: 'Waiting for verification', color: 'pink' as const, icon: <HourglassEmptyOutlined />, value: rupees(String(pendingAmount)), hint: `${plural(pendingCount, 'payment')} with Accounts`, to: '/admin/pending', loading: moneyPending },
+                { label: 'Total outstanding', color: 'teal' as const, icon: <AccountBalanceWalletOutlined />, value: rupees(money?.outstanding.amount), hint: `${plural(money?.outstanding.count ?? 0, 'open order')}`, loading: moneyPending },
+              ]
+            : [
+                // Without price access the tiles count orders instead of money.
+                { label: 'Payments to verify', color: 'pink' as const, icon: <HourglassEmptyOutlined />, value: payments, to: '/admin/pending', loading: isPending },
+                { label: 'In QC & packaging', color: 'green' as const, icon: <CalendarMonthOutlined />, value: production, loading: isPending },
+                { label: 'Shipping & documents', color: 'teal' as const, icon: <AccountBalanceWalletOutlined />, value: shipping, loading: isPending },
+              ]),
         ].map((t) => (
           <Grid key={t.label} size={{ xs: 6, lg: 3 }}>
             <StatCard {...t} />
@@ -91,7 +109,7 @@ export function AdminOverviewPage() {
       </Grid>
 
       <Grid container spacing={2.5} sx={{ mb: 2.5 }}>
-        <Grid size={{ xs: 12, md: 6 }}>
+        <Grid size={{ xs: 12, md: showMoney ? 6 : 12 }}>
           <Card sx={{ height: '100%' }}>
             <CardContent>
               <Typography variant="subtitle1" sx={{ mb: 2 }}>Orders by stage</Typography>
@@ -99,10 +117,10 @@ export function AdminOverviewPage() {
             </CardContent>
           </Card>
         </Grid>
-        <Grid size={{ xs: 12, md: 6 }}>
+        {showMoney && <Grid size={{ xs: 12, md: 6 }}>
           <Card sx={{ height: '100%' }}>
             <CardContent>
-              <Typography variant="subtitle1" sx={{ mb: 2 }}>Money in and due (₹)</Typography>
+              <Typography variant="subtitle1" sx={{ mb: 2 }}>Money in and due ({currencySymbol(currency)})</Typography>
               <BarList
                 loading={moneyPending}
                 color="#1baf7a"
@@ -116,11 +134,11 @@ export function AdminOverviewPage() {
               />
             </CardContent>
           </Card>
-        </Grid>
+        </Grid>}
       </Grid>
 
       <Grid container spacing={2.5} sx={{ mb: 4 }}>
-        <Grid size={{ xs: 12, md: 5 }}>
+        <Grid size={{ xs: 12, md: showMoney ? 5 : 12 }}>
           <Card sx={{ height: '100%' }}>
             <CardContent>
               <Typography variant="subtitle1" sx={{ mb: 2 }}>Waiting on each department</Typography>
@@ -131,7 +149,7 @@ export function AdminOverviewPage() {
             </CardContent>
           </Card>
         </Grid>
-        <Grid size={{ xs: 12, md: 7 }}>
+        {showMoney && <Grid size={{ xs: 12, md: 7 }}>
           <Card sx={{ height: '100%' }}>
             <CardContent>
               <Typography variant="subtitle1" sx={{ mb: 2 }}>Open orders: payments & outstanding</Typography>
@@ -169,7 +187,7 @@ export function AdminOverviewPage() {
               )}
             </CardContent>
           </Card>
-        </Grid>
+        </Grid>}
       </Grid>
 
       {SHOW_LATEST_ACTIVITY && (
@@ -285,6 +303,7 @@ export function CancellationsPage() {
   const [page, setPage] = useUrlPage();
   const [pageSize] = usePageSize();
   const { data, isPending, error, refetch } = useCancellations(page, pageSize);
+  const { data: me } = useMe();
   return (
     <Box>
       <PageHeader overline="MD / Admin" title="Cancellations" subtitle="Cancelled orders / PIs. Open an order and use Cancel order to add one." />
@@ -301,7 +320,10 @@ export function CancellationsPage() {
             columns={[
               { label: 'Order / PI', mobile: 'title', render: (c) => <OrderLink id={c.orderId} no={c.orderNo} pi={c.piNumber} /> },
               { label: 'Customer', mobile: 'sub', render: (c) => c.customerName },
-              { label: 'Value', align: 'right', nowrap: true, mobile: 'end', render: (c) => formatMoney(c.totalValue, c.currency) },
+              // Order value only for people who may see prices (the server leaves it out for the others).
+              ...(me?.canViewPricing
+                ? [{ label: 'Value', align: 'right' as const, nowrap: true, mobile: 'end' as const, render: (c: CancellationRow) => formatMoney(c.totalValue, c.currency) }]
+                : []),
               { label: 'Stage when cancelled', render: (c) => STATUS[c.statusBefore].label },
               { label: 'Reason', mobile: 'full', cellSx: { maxWidth: 300 }, render: (c) => c.reason },
               {

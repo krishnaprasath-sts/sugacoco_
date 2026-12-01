@@ -3,12 +3,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 import { pool, withTransaction } from '../db/pool.js';
-import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { requireAuth, requirePermission, requirePricing } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error.js';
 import { parse } from '../middleware/validate.js';
 import { audit } from '../services/audit.js';
 import { changeStatus, lockOrder } from '../services/workflow.js';
-import { CURRENCIES, round2, toDecimal } from '../lib/money.js';
+import { CURRENCIES, moneyText, round2, toDecimal } from '../lib/money.js';
 import { amount } from '../lib/validation.js';
 import { availableCredit } from '../services/credit.js';
 import { RECEIVED } from '../services/received.js';
@@ -76,7 +76,8 @@ accountsRouter.post('/orders/:id/close', requirePermission('orders.close'), asyn
 
 // ───────────── Customer credit ledger ─────────────
 
-accountsRouter.get('/credits', requirePermission('credits.manage', 'customers.view'), async (req, res) => {
+// The whole ledger is money, so it also needs "See prices and payments".
+accountsRouter.get('/credits', requirePermission('credits.manage', 'customers.view'), requirePricing, async (req, res) => {
   const q = parse(
     z.object({
       status: z.enum(['PENDING', 'VERIFIED', 'REJECTED']).optional(),
@@ -146,16 +147,20 @@ accountsRouter.post('/credits', requirePermission('credits.manage'), async (req,
     const [[cust]] = await conn.query<RowDataPacket[]>('SELECT id FROM customers WHERE id = ?', [body.customerId]);
     if (!cust) throw new HttpError(400, 'Please check the highlighted fields', { fields: { customerId: 'Customer not found' } });
     if (body.sourceOrderId) {
-      const [[o]] = await conn.query<RowDataPacket[]>('SELECT customer_id FROM orders WHERE id = ?', [body.sourceOrderId]);
+      const [[o]] = await conn.query<RowDataPacket[]>('SELECT customer_id, currency FROM orders WHERE id = ?', [body.sourceOrderId]);
       if (!o || o.customer_id !== body.customerId) {
         throw new HttpError(400, 'Please check the highlighted fields', { fields: { sourceOrderId: 'Order does not belong to this customer' } });
+      }
+      // Credit from an order is in that order's currency (credit is kept and used per currency).
+      if (o.currency !== body.currency) {
+        throw new HttpError(400, 'Please check the highlighted fields', { fields: { currency: `This order is in ${o.currency}` } });
       }
     }
     if (body.entryType === 'REFUND') {
       const available = await availableCredit(conn, body.customerId, body.currency, { includePending: true, lock: true });
       if (body.amount > available + 0.005) {
         throw new HttpError(400, 'Please check the highlighted fields', {
-          fields: { amount: `Refund cannot be more than the customer's available credit (₹${toDecimal(Math.max(0, available))})` },
+          fields: { amount: `Refund cannot be more than the customer's available ${body.currency} credit (${moneyText(Math.max(0, available), body.currency)})` },
         });
       }
     }
