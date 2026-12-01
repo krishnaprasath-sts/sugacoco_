@@ -9,7 +9,7 @@ import { useOnChange, usePaged } from '../../lib/usePaged';
 import { formatMoney } from '../../lib/format';
 import PageHeader from '../../components/PageHeader';
 import DownloadMenu from '../../components/DownloadMenu';
-import ResponsiveTable from '../../components/ResponsiveTable';
+import ResponsiveTable, { type TotalLine } from '../../components/ResponsiveTable';
 import ListPagination from '../../components/ListPagination';
 import EmptyState from '../../components/EmptyState';
 import ErrorState from '../../components/ErrorState';
@@ -129,21 +129,28 @@ function SalesTable({ qs }: { qs: string }) {
   });
   const paged = usePaged(data?.rows);
   useOnChange(qs, () => paged.setPage(1));
-  const totalFor = (cur: string) => Number(data?.totals.find((t) => t.currency === cur)?.totalValue ?? 0);
+  const totals = data?.totals ?? [];
+  const totalFor = (cur: string) => Number(totals.find((t) => t.currency === cur)?.totalValue ?? 0);
+  const sumOf = (cur: string, key: 'open' | 'closed') => (data?.rows ?? []).filter((r) => r.currency === cur).reduce((n, r) => n + r[key], 0);
+
+  // One "Total" line per currency, under the same columns as the rows.
+  const totalLines: TotalLine[] = totals.map((t) => ({
+    key: t.currency,
+    // The figures cover every page, so say so when this page shows only some of the rows.
+    label: `Total${totals.length > 1 ? ` (${t.currency})` : ''}${paged.total > paged.pageItems.length ? ' · all pages' : ''}`,
+    values: {
+      Orders: t.orders,
+      'Open / closed': `${sumOf(t.currency, 'open')} open · ${sumOf(t.currency, 'closed')} closed`,
+      'Order value': formatMoney(t.totalValue, t.currency),
+      Share: '100%',
+      'Average order': formatMoney(t.orders ? Number(t.totalValue) / t.orders : 0, t.currency),
+      Received: formatMoney(t.received, t.currency),
+      Outstanding: formatMoney(t.outstanding, t.currency),
+    },
+  }));
 
   return (
     <>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={3} sx={{ mb: 2 }}>
-        <Typography>
-          <strong>{new Set(data?.rows.map((r) => r.salesId)).size}</strong> sales people
-        </Typography>
-        {data?.totals.map((t) => (
-          <Typography key={t.currency}>
-            <strong>{t.orders}</strong> orders · value <strong>{formatMoney(t.totalValue, t.currency)}</strong> · received{' '}
-            <strong>{formatMoney(t.received, t.currency)}</strong> · outstanding <strong>{formatMoney(t.outstanding, t.currency)}</strong>
-          </Typography>
-        ))}
-      </Stack>
       <ListPagination page={paged.page} pageSize={paged.pageSize} total={paged.total} onChange={paged.setPage} noun="rows" placement="top" />
       <Card>
         {error ? (
@@ -156,6 +163,7 @@ function SalesTable({ qs }: { qs: string }) {
           <ResponsiveTable
             ariaLabel="Sales-wise report"
             minWidth={980}
+            totals={totalLines}
             rows={paged.pageItems}
             rowKey={(r) => `${r.salesId}-${r.currency}`}
             columns={[
@@ -213,19 +221,17 @@ function ProductTable({ qs }: { qs: string }) {
     for (const r of data?.rows ?? []) map.set(r.currency, (map.get(r.currency) ?? 0) + Number(r.totalValue));
     return map;
   }, [data]);
+  // Metric tons across products: lines sold in MT, plus the MT figure entered for other units.
+  const tonsIn =(cur: string) => (data?.rows ?? []).filter((r) => r.currency === cur).reduce((n, r) => n + (r.unit === 'MT' ? Number(r.quantity) : Number(r.quantityMt)), 0);
+  const totalLines: TotalLine[] = [...totals].map(([cur, v]) => ({
+    key: cur,
+    label: `Total${totals.size > 1 ? ` (${cur})` : ''}${paged.total > paged.pageItems.length ? ' · all pages' : ''}`,
+    // Quantities are in different units, so only metric tons and value are added up.
+    values: { 'Quantity (MT)': qty(String(tonsIn(cur))), Value: formatMoney(v, cur), Share: '100%' },
+  }));
 
   return (
     <>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={3} sx={{ mb: 2 }}>
-        <Typography>
-          <strong>{new Set(data?.rows.map((r) => r.productName.toLowerCase())).size}</strong> products
-        </Typography>
-        {[...totals].map(([cur, v]) => (
-          <Typography key={cur}>
-            Total value <strong>{formatMoney(v, cur)}</strong>
-          </Typography>
-        ))}
-      </Stack>
       <ListPagination page={paged.page} pageSize={paged.pageSize} total={paged.total} onChange={paged.setPage} noun="products" placement="top" />
       <Card>
         {error ? (
@@ -238,6 +244,7 @@ function ProductTable({ qs }: { qs: string }) {
           <ResponsiveTable
             ariaLabel="Product-wise report"
             minWidth={900}
+            totals={totalLines}
             rows={paged.pageItems}
             rowKey={(r) => `${r.productId ?? r.productName}-${r.unit}-${r.currency}`}
             columns={[
@@ -245,9 +252,13 @@ function ProductTable({ qs }: { qs: string }) {
               { label: 'Orders', align: 'right', mobile: 'sub', render: (r) => r.orders },
               { label: 'Customers', align: 'right', render: (r) => r.customers },
               { label: 'Quantity', align: 'right', nowrap: true, render: (r) => `${qty(r.quantity)} ${r.unit}` },
-              ...(data.rows.some((r) => Number(r.quantityMt) > 0 && r.unit !== 'MT')
-                ? [{ label: 'Quantity (MT)', align: 'right' as const, nowrap: true, render: (r: ProductRow) => (Number(r.quantityMt) > 0 ? qty(r.quantityMt) : '—') }]
-                : []),
+              // Metric tons: a line sold in MT counts its own quantity; other units show the MT figure Sales entered.
+              {
+                label: 'Quantity (MT)',
+                align: 'right' as const,
+                nowrap: true,
+                render: (r: ProductRow) => (r.unit === 'MT' ? qty(r.quantity) : Number(r.quantityMt) > 0 ? qty(r.quantityMt) : '—'),
+              },
               { label: 'Value', align: 'right', nowrap: true, mobile: 'end', render: (r) => formatMoney(r.totalValue, r.currency) },
               { label: 'Share', align: 'right', render: (r) => pct(r.totalValue, totals.get(r.currency) ?? 0) },
               { label: 'Average price', align: 'right', nowrap: true, render: (r) => `${formatMoney(r.averagePrice, r.currency)} / ${r.unit}` },

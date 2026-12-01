@@ -25,7 +25,7 @@ import { useAddCredit, useCredits, useVerifyCredit, type CreditEntry } from '../
 import { useOrders } from '../../api/orders';
 import CustomerPicker from '../sales/CustomerPicker';
 import type { Customer } from '../../api/customers';
-import { CURRENCIES, parseNum } from '../../lib/money';
+import { CURRENCIES, currencySymbol, parseNum } from '../../lib/money';
 import { fieldErrors, formError } from '../../lib/formErrors';
 import { formatDateTime, formatMoney } from '../../lib/format';
 import PageHeader from '../../components/PageHeader';
@@ -87,18 +87,30 @@ function AddCreditDialog({ onClose }: { onClose: () => void }) {
                 <MenuItem value="REFUND">Refund paid to customer</MenuItem>
               </TextField>
             </Grid>
-            <Grid size={{ xs: 12, sm: CURRENCIES.length > 1 ? 4 : 6 }}>
-              <TextField label="Amount (₹)" required value={v.amount} onChange={set('amount')} error={!!errors.amount} helperText={errors.amount} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
+            <Grid size={{ xs: 12, sm: CURRENCIES.length > 1 ? 3 : 6 }}>
+              <TextField label={`Amount (${currencySymbol(v.currency)})`} required value={v.amount} onChange={set('amount')} error={!!errors.amount} helperText={errors.amount} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
             </Grid>
             {CURRENCIES.length > 1 && (
-              <Grid size={{ xs: 4, sm: 2 }}>
-                <TextField select label="Currency" value={v.currency} onChange={set('currency')}>
+              <Grid size={{ xs: 12, sm: 3 }}>
+                {/* Credit from an order is in that order's currency, so the choice is fixed once an order is picked. */}
+                <TextField select label="Currency" value={v.currency} onChange={set('currency')} disabled={!!v.sourceOrderId} error={!!errors.currency} helperText={errors.currency}>
                   {CURRENCIES.map((c) => <MenuItem key={c} value={c}>{c}</MenuItem>)}
                 </TextField>
               </Grid>
             )}
             <Grid size={{ xs: 12, sm: 6 }}>
-              <TextField select label="From order (optional)" value={v.sourceOrderId} onChange={set('sourceOrderId')} disabled={!customer} error={!!errors.sourceOrderId} helperText={errors.sourceOrderId}>
+              <TextField
+                select
+                label="From order (optional)"
+                value={v.sourceOrderId}
+                onChange={(e) => {
+                  const order = customerOrders.find((o) => String(o.id) === e.target.value);
+                  setV((x) => ({ ...x, sourceOrderId: e.target.value, currency: order?.currency ?? x.currency }));
+                }}
+                disabled={!customer}
+                error={!!errors.sourceOrderId}
+                helperText={errors.sourceOrderId}
+              >
                 <MenuItem value="">None</MenuItem>
                 {customerOrders.map((o) => <MenuItem key={o.id} value={String(o.id)}>{o.orderNo} · PI {o.piNumber}</MenuItem>)}
               </TextField>

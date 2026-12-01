@@ -16,7 +16,7 @@ import {
   Typography,
 } from '@mui/material';
 import DownloadMenu from '../../components/DownloadMenu';
-import ResponsiveTable, { OrderLink } from '../../components/ResponsiveTable';
+import ResponsiveTable, { OrderLink, type TotalLine } from '../../components/ResponsiveTable';
 import FilterAltOutlined from '@mui/icons-material/FilterAltOutlined';
 import { useAuditLog, useCustomersReport, useOrdersReport } from '../../api/stages';
 import ListPagination from '../../components/ListPagination';
@@ -65,7 +65,23 @@ function OrdersReport() {
   const { data, isPending, error, refetch } = useOrdersReport(qs);
   const rows = data?.orders ?? [];
   // Totals come from the server for the whole filter (cancelled orders excluded), not just this page.
-  const totals = data?.totals ?? [];
+  const totals = useMemo(() => data?.totals ?? [], [data]);
+  const morePages = (data?.total ?? 0) > rows.length;
+  const totalLines: TotalLine[] = totals.map((t) => ({
+    key: t.currency,
+    // The figures cover every page of the report, so say so when this page shows only part of it.
+    // Cancelled orders are in the list but never in the money: say how many.
+    label: [
+      `Total${totals.length > 1 ? ` (${t.currency})` : ''}`,
+      morePages ? `all ${t.orders} orders` : '',
+      t.cancelled ? `${t.cancelled} cancelled not counted` : '',
+    ].filter(Boolean).join(' · '),
+    values: {
+      Value: formatMoney(t.totalValue, t.currency),
+      Received: formatMoney(t.received, t.currency),
+      Outstanding: formatMoney(t.outstanding, t.currency),
+    },
+  }));
 
   return (
     <>
@@ -94,21 +110,13 @@ function OrdersReport() {
         </CardContent>
       </Card>
 
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={3} sx={{ mb: 2 }}>
-        <Typography><strong>{data?.total ?? 0}</strong> orders</Typography>
-        {totals.map((t) => (
-          <Typography key={t.currency}>
-            Value <strong>{formatMoney(t.totalValue, t.currency)}</strong> · received <strong>{formatMoney(t.received, t.currency)}</strong> · outstanding <strong>{formatMoney(t.outstanding, t.currency)}</strong>
-          </Typography>
-        ))}
-      </Stack>
-
       <ListPagination page={page} pageSize={pageSize} total={data?.total ?? 0} onChange={setPage} noun="orders" placement="top" />
       <Card>
         {error ? <ErrorState error={error} onRetry={() => refetch()} compact /> : isPending ? <Skeleton height={160} /> : !rows.length ? <EmptyState title="No orders for these filters" /> : (
           <ResponsiveTable
             ariaLabel="Order report"
             minWidth={980}
+            totals={totalLines}
             rows={rows}
             rowKey={(r) => r.id}
             columns={[
@@ -137,6 +145,34 @@ function OrdersReport() {
 function CustomersReport() {
   const { data, isPending, error, refetch } = useCustomersReport();
   const paged = usePaged(data?.customers);
+  // Added up per currency (one row is one customer in one currency).
+  const totals = useMemo(() => {
+    const map = new Map<string, { currency: string; customers: number; orders: number; open: number; closed: number; totalValue: number; received: number; outstanding: number; creditAvailable: number; refunded: number }>();
+    for (const c of data?.customers ?? []) {
+      let t = map.get(c.currency);
+      if (!t) map.set(c.currency, (t = { currency: c.currency, customers: 0, orders: 0, open: 0, closed: 0, totalValue: 0, received: 0, outstanding: 0, creditAvailable: 0, refunded: 0 }));
+      t.customers++;
+      t.orders += c.orders;
+      t.open += c.open;
+      t.closed += c.closed;
+      for (const k of ['totalValue', 'received', 'outstanding', 'creditAvailable', 'refunded'] as const) t[k] += Number(c[k] ?? 0);
+    }
+    return [...map.values()];
+  }, [data]);
+  const totalLines: TotalLine[] = totals.map((t) => ({
+    key: t.currency,
+    // The figures cover every page, so say so when this page shows only some of the customers.
+    label: `Total${totals.length > 1 ? ` (${t.currency})` : ''}${paged.total > paged.pageItems.length ? ` · all ${t.customers} customers` : ''}`,
+    values: {
+      Orders: t.orders,
+      'Open / closed': `${t.open} / ${t.closed}`,
+      'Order value': formatMoney(t.totalValue, t.currency),
+      Received: formatMoney(t.received, t.currency),
+      Outstanding: formatMoney(t.outstanding, t.currency),
+      'Credit available': formatMoney(t.creditAvailable, t.currency),
+      Refunded: formatMoney(t.refunded, t.currency),
+    },
+  }));
   return (
     <>
       <Stack direction="row" sx={{ justifyContent: 'flex-end', mb: 2 }}>
@@ -148,6 +184,7 @@ function CustomersReport() {
           <ResponsiveTable
             ariaLabel="Customer balances"
             minWidth={900}
+            totals={totalLines}
             rows={paged.pageItems}
             rowKey={(c) => `${c.customerId}-${c.currency}`}
             columns={[

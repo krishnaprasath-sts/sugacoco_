@@ -28,6 +28,21 @@ export function stripPricing<T extends Record<string, unknown>>(row: T, fields: 
   return copy;
 }
 
+// Field names that hold money in audit entries (order, payment and credit changes).
+const MONEY_KEY = /amount|price|total|value|percent|paymentTerms/i;
+/** A copy of an audit entry's details without any money fields, at every depth. */
+export function withoutMoney(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutMoney);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([k]) => !MONEY_KEY.test(k))
+        .map(([k, v]) => [k, withoutMoney(v)]),
+    );
+  }
+  return value;
+}
+
 const ORDER_COLUMNS = `
   o.id, o.order_no AS orderNo, o.customer_id AS customerId, o.pi_number AS piNumber, o.pi_date AS piDate,
   o.currency, o.total_value AS totalValue, o.advance_percent AS advancePercent, o.advance_amount AS advanceAmount,

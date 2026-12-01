@@ -52,8 +52,8 @@ import { useCustomer } from '../../api/customers';
 import { PACKAGING_STATUS_LABEL } from '../../workflow/statuses';
 import { CATEGORY_LABEL } from '../../workflow/documents';
 import { fieldErrors, formError } from '../../lib/formErrors';
-import { formatDate, formatDateTime, formatMoney } from '../../lib/format';
-import { parseNum } from '../../lib/money';
+import { formatDate, formatDateTime, formatMoney, formatMoneyWhole } from '../../lib/format';
+import { currencySymbol, parseNum } from '../../lib/money';
 import { copyText } from '../../lib/copyText';
 import { useConfirm, useToast } from '../../components/useToast';
 import { apiUrl } from '../../lib/api';
@@ -761,7 +761,7 @@ export function ApplyCreditButton({ detail }: { detail: OrderDetail }) {
         <DialogContent>
           <Typography sx={{ mb: 2 }}>Accounts must verify this. Once verified, the balance receivable is reduced.</Typography>
           {formError(apply.error) && <Alert severity="error" sx={{ mb: 2 }}>{formError(apply.error)}</Alert>}
-          <TextField label="Amount (₹)" value={amount} onChange={(e) => setAmount(e.target.value)} error={!!errors.amount} helperText={errors.amount ?? `Available: ${formatMoney(available, order.currency)}`} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
+          <TextField label={`Amount (${currencySymbol(order.currency)})`} value={amount} onChange={(e) => setAmount(e.target.value)} error={!!errors.amount} helperText={errors.amount ?? `Available: ${formatMoney(available, order.currency)}`} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2.5 }}>
           <Button color="inherit" onClick={() => setOpen(false)}>Cancel</Button>
@@ -797,7 +797,7 @@ export function ConfirmNoPaymentCard({ detail }: { detail: OrderDetail }) {
         <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5 }}>
           {isAdvance
             ? 'This order has 0% advance, so there is no advance payment to verify.'
-            : 'The balance receivable is ₹0 (fully covered by advance or customer credit), so there is no balance payment to verify.'}
+            : `The balance receivable is ${formatMoneyWhole(0, detail.order.currency)} (fully covered by advance or customer credit), so there is no balance payment to verify.`}
         </Typography>
         {formError(run.error) && <Alert severity="error" sx={{ mt: 1.5 }}>{formError(run.error)}</Alert>}
         <Button variant="contained" fullWidth sx={{ mt: 2 }} onClick={() => setConfirm(true)} disabled={run.isPending}>

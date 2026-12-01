@@ -65,9 +65,16 @@ type Props<T> = {
   /** Desktop only: extra row styles, e.g. highlight. */
   rowSx?: (row: T) => SxProps | undefined;
   size?: 'small' | 'medium';
+  /** "Total" lines under the rows (reports): each value sits under the column with that label. */
+  totals?: TotalLine[];
 };
 
-export default function ResponsiveTable<T>({ columns, rows, rowKey, loading, minWidth, onRowClick, ariaLabel, rowSx, size }: Props<T>) {
+/** One "Total" line. `values`: column label → what to show under that column. */
+export type TotalLine = { key: string; label: ReactNode; values: Record<string, ReactNode> };
+
+const TOTAL_BG = (t: { palette: { mode: string } }) => (t.palette.mode === 'dark' ? 'rgba(181, 89, 192, 0.16)' : '#F3EEF7');
+
+export default function ResponsiveTable<T>({ columns, rows, rowKey, loading, minWidth, onRowClick, ariaLabel, rowSx, size, totals }: Props<T>) {
   const theme = useTheme();
   const isDesktop = useMediaQuery(theme.breakpoints.up('md'), { noSsr: true });
 
@@ -137,6 +144,23 @@ export default function ResponsiveTable<T>({ columns, rows, rowKey, loading, min
             ))}
           </Card>
         ))}
+        {/* Totals: one shaded card each, label on top and the figures in the same two-column grid. */}
+        {rows.length > 0 &&
+          totals?.map((t) => (
+            <Card key={`total-${t.key}`} role="listitem" sx={{ px: 2, py: 1.75, bgcolor: TOTAL_BG, borderColor: 'primary.main' }}>
+              <Box sx={{ fontWeight: 700, color: 'primary.main' }}>{t.label}</Box>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(4, minmax(0, 1fr))' }, columnGap: 2, rowGap: 1, mt: 1 }}>
+                {columns
+                  .filter((c) => t.values[c.label] !== undefined)
+                  .map((c) => (
+                    <Box key={c.label} sx={{ minWidth: 0 }}>
+                      <Typography sx={{ fontSize: 11.5, color: 'text.secondary', lineHeight: 1.3 }}>{c.label}</Typography>
+                      <Box sx={{ fontSize: 13.5, fontWeight: 700, wordBreak: 'break-word' }}>{t.values[c.label]}</Box>
+                    </Box>
+                  ))}
+              </Box>
+            </Card>
+          ))}
       </Box>
     );
   }
@@ -172,6 +196,29 @@ export default function ResponsiveTable<T>({ columns, rows, rowKey, loading, min
               ))}
             </TableRow>
           ))}
+          {/* Totals: shaded, bold, with a plum line above the first one so they stand apart from the rows. */}
+          {rows.length > 0 &&
+            totals?.map((t, ti) => {
+              // The label runs across the empty columns before the first figure, so a longer label has room.
+              const firstFigure = columns.findIndex((c) => t.values[c.label] !== undefined);
+              const labelSpan = Math.max(1, firstFigure < 0 ? columns.length : firstFigure);
+              return (
+                <TableRow
+                  key={`total-${t.key}`}
+                  sx={{
+                    bgcolor: TOTAL_BG,
+                    '& td': { fontWeight: 700, color: 'primary.main', fontSize: '0.875rem', py: 1.5, borderBottom: 0, ...(ti === 0 ? { borderTop: '2px solid', borderTopColor: 'primary.main' } : {}) },
+                  }}
+                >
+                  {firstFigure !== 0 && <TableCell colSpan={labelSpan}>{t.label}</TableCell>}
+                  {columns.slice(firstFigure === 0 ? 0 : labelSpan).map((c) => (
+                    <TableCell key={c.label} align={c.align} sx={{ whiteSpace: 'nowrap' }}>
+                      {t.values[c.label] ?? ''}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              );
+            })}
         </TableBody>
       </Table>
     </TableContainer>

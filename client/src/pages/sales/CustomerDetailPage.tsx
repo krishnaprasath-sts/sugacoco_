@@ -15,6 +15,7 @@ import EditOutlined from '@mui/icons-material/EditOutlined';
 import AddCircleOutline from '@mui/icons-material/AddCircleOutlineOutlined';
 import ReceiptLongOutlined from '@mui/icons-material/ReceiptLongOutlined';
 import { useCustomer } from '../../api/customers';
+import { useMe } from '../../auth/useAuth';
 import { formatDate, formatMoney } from '../../lib/format';
 import { formError } from '../../lib/formErrors';
 import PageHeader from '../../components/PageHeader';
@@ -40,6 +41,7 @@ export default function CustomerDetailPage({ basePath = '/sales/customers', read
   const { data, isPending, error } = useCustomer(id);
   const [editing, setEditing] = useState(false);
   const toast = useToast();
+  const pricing = !!useMe().data?.canViewPricing;
 
   if (error) return <Alert severity="error">{formError(error)}</Alert>;
   if (isPending || !data) return <Skeleton variant="rounded" height={300} />;
@@ -91,7 +93,8 @@ export default function CustomerDetailPage({ basePath = '/sales/customers', read
                 </Stack>
               </CardContent>
             </Card>
-            <Card>
+            {/* Credit balances and order values are money: only for people who may see prices. */}
+            {pricing && <Card>
               <CardContent>
                 <Typography variant="subtitle1" sx={{ mb: 1 }}>
                   Credit / withheld balance
@@ -109,7 +112,7 @@ export default function CustomerDetailPage({ basePath = '/sales/customers', read
                   Amounts verified by Accounts that can be used on a future order.
                 </Typography>
               </CardContent>
-            </Card>
+            </Card>}
           </Stack>
         </Grid>
 
@@ -130,7 +133,9 @@ export default function CustomerDetailPage({ basePath = '/sales/customers', read
                 columns={[
                   { label: 'Order / PI', mobile: 'title', render: (o) => <OrderLink id={o.id} no={o.orderNo} pi={o.piNumber} /> },
                   { label: 'PI date', nowrap: true, render: (o) => formatDate(o.piDate) },
-                  { label: 'Value', align: 'right', nowrap: true, mobile: 'end', render: (o) => formatMoney(o.totalValue, o.currency) },
+                  ...(pricing
+                    ? [{ label: 'Value', align: 'right' as const, nowrap: true, mobile: 'end' as const, render: (o: (typeof orders)[number]) => formatMoney(o.totalValue, o.currency) }]
+                    : []),
                   { label: 'Status', render: (o) => <StatusChip status={o.status} /> },
                 ]}
               />

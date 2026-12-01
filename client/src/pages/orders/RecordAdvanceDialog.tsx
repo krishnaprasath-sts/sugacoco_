@@ -4,7 +4,7 @@ import { uploadDocuments, type OrderDetail } from '../../api/orders';
 import { useRecordPayment, useRefresh } from '../../api/stages';
 import { fieldErrors, formError } from '../../lib/formErrors';
 import { formatMoney } from '../../lib/format';
-import { parseNum } from '../../lib/money';
+import { currencySymbol, parseNum } from '../../lib/money';
 import FilePicker from '../../components/FilePicker';
 import { useToast } from '../../components/useToast';
 
@@ -75,7 +75,7 @@ export default function RecordAdvanceDialog({ detail, type = 'ADVANCE', onClose 
         <Grid container spacing={2} sx={{ pt: 1 }}>
           <Grid size={{ xs: 12, sm: 6 }}>
             <TextField
-              label="Amount received (₹)"
+              label={`Amount received (${currencySymbol(order.currency)})`}
               required
               autoFocus
               value={values.amount}

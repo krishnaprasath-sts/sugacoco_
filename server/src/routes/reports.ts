@@ -1,6 +1,6 @@
 /** Reports (document Section 8) with CSV export, and the audit log viewer (Section 9). */
 import { Router } from 'express';
-import { sendExport } from '../services/exportFiles.js';
+import { countText, moneyText, sendExport, totalRows } from '../services/exportFiles.js';
 import { z } from 'zod';
 import type { RowDataPacket } from 'mysql2';
 import { pool } from '../db/pool.js';
@@ -9,6 +9,7 @@ import { parse } from '../middleware/validate.js';
 import { ORDER_STATUSES, STATUS_LABEL, type OrderStatus } from '../workflow/statuses.js';
 import { RECEIVED } from '../services/received.js';
 import { AVAILABLE_SQL } from '../services/credit.js';
+import { withoutMoney } from '../services/orders.js';
 
 export const reportsRouter = Router();
 reportsRouter.use(requireAuth);
@@ -16,7 +17,6 @@ reportsRouter.use(requireAuth);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
 
 const format = z.enum(['json', 'csv', 'xlsx', 'pdf']).default('json');
-const money2 = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 reportsRouter.get('/orders', requirePermission('reports.view'), async (req, res) => {
   const q = parse(
@@ -63,44 +63,55 @@ reportsRouter.get('/orders', requirePermission('reports.view'), async (req, res)
       q.status.length ? `Status: ${q.status.map((s) => STATUS_LABEL[s]).join(', ')}` : 'All orders',
       q.from || q.to ? `PI date ${q.from ?? 'start'} to ${q.to ?? 'today'}` : '',
     ].filter(Boolean);
-    const byCur = new Map<string, { n: number; value: number; received: number; outstanding: number }>();
-    for (const r of data) {
-      if (r.status === 'CANCELLED') continue;
-      const t = byCur.get(r.currency) ?? { n: 0, value: 0, received: 0, outstanding: 0 };
-      t.n++;
-      t.value += Number(r.totalValue);
-      t.received += Number(r.received);
-      t.outstanding += Number(r.outstanding);
-      byCur.set(r.currency, t);
-    }
+    const rows = data.map((r) => [r.orderNo, r.piNumber, r.piDate, r.customerName, r.statusLabel, r.currency, r.totalValue, r.advanceAmount, r.balanceAmount, r.creditApplied, r.received, r.outstanding, r.salesName, r.statusChangedAt, r.closedAt]);
+    // Cancelled orders are listed but never counted in the totals.
+    const cancelled = STATUS_LABEL.CANCELLED;
+    const cancelledCount = rows.filter((r) => r[4] === cancelled).length;
+    const totals = totalRows({ rows, currencyCol: 5 }, [6, 7, 8, 9, 10, 11], { skip: (r) => r[4] === cancelled });
     return sendExport(res, q.format, {
       name: 'orders-report',
       title: 'Order Report',
       subtitle: filters.join('  ·  '),
+      currencyCol: 5,
+      summary: totals.map((t) => ({
+        heading: t.currency ?? '',
+        boxes: [
+          // Every order listed in this currency (the same number the screen shows); money leaves out cancelled ones.
+          { label: 'Orders', value: countText(rows.filter((r) => r[5] === t.currency).length) },
+          { label: 'Order value', value: moneyText(t.sums[6], t.currency) },
+          { label: 'Received', value: moneyText(t.sums[10], t.currency) },
+          { label: 'Outstanding', value: moneyText(t.sums[11], t.currency) },
+        ],
+      })),
+      totals,
       cols: [
+        // PDF column weights: wide enough that "Currency" and "Outstanding" stay on one line.
         { header: 'Order no', width: 11 },
         { header: 'PI no', width: 12 },
-        { header: 'PI date', type: 'date', width: 11 },
-        { header: 'Customer', width: 22 },
-        { header: 'Status', width: 18 },
-        { header: 'Currency', width: 8 },
-        { header: 'Total', type: 'money', width: 13 },
+        { header: 'PI date', type: 'date', width: 10 },
+        { header: 'Customer', width: 19 },
+        { header: 'Status', width: 15 },
+        { header: 'Currency', width: 10 },
+        { header: 'Total', type: 'money', width: 14 },
         { header: 'Advance', type: 'money', width: 12 },
         { header: 'Balance', type: 'money', width: 12 },
-        { header: 'Credit used', type: 'money', width: 11 },
-        { header: 'Received', type: 'money', width: 13 },
-        { header: 'Outstanding', type: 'money', width: 13 },
-        { header: 'Sales', width: 13 },
-        { header: 'Last update', type: 'datetime', width: 15 },
-        { header: 'Closed on', type: 'datetime', width: 15 },
+        { header: 'Credit used', type: 'money', width: 10 },
+        { header: 'Received', type: 'money', width: 14 },
+        { header: 'Outstanding', type: 'money', width: 15 },
+        { header: 'Sales', width: 12 },
+        // Wide enough for a date and time on two lines ("05 Nov 2026," / "01:28 pm").
+        { header: 'Last update', type: 'datetime', width: 16 },
+        { header: 'Closed on', type: 'datetime', width: 16 },
       ],
-      rows: data.map((r) => [r.orderNo, r.piNumber, r.piDate, r.customerName, r.statusLabel, r.currency, r.totalValue, r.advanceAmount, r.balanceAmount, r.creditApplied, r.received, r.outstanding, r.salesName, r.statusChangedAt, r.closedAt]),
-      footer: [...byCur].map(([cur, t]) => `${cur}: ${t.n} orders · value ${money2(t.value)} · received ${money2(t.received)} · outstanding ${money2(t.outstanding)}`),
+      rows,
+      footer: cancelledCount
+        ? [`${countText(cancelledCount)} cancelled ${cancelledCount === 1 ? 'order is' : 'orders are'} listed but not counted in order value, received or outstanding.`]
+        : [],
     });
   }
   // Totals for the whole filter (not just this page).
   const [totals] = await pool.query<RowDataPacket[]>(
-    `SELECT o.currency, COUNT(*) AS orders,
+    `SELECT o.currency, COUNT(*) AS orders, SUM(o.status = 'CANCELLED') AS cancelled,
             SUM(IF(o.status = 'CANCELLED', 0, o.total_value)) AS totalValue,
             SUM(IF(o.status = 'CANCELLED', 0, ${RECEIVED})) AS received,
             SUM(IF(o.status = 'CANCELLED', 0, o.total_value - o.credit_applied_amount - ${RECEIVED})) AS outstanding
@@ -115,7 +126,8 @@ reportsRouter.get('/orders', requirePermission('reports.view'), async (req, res)
     total,
     page: q.page,
     pageSize: q.pageSize,
-    totals: totals.map((t) => ({ currency: t.currency, orders: Number(t.orders), totalValue: String(t.totalValue), received: String(t.received), outstanding: String(t.outstanding) })),
+    // `orders` is every order listed; cancelled ones are listed but not counted in the money.
+    totals: totals.map((t) => ({ currency: t.currency, orders: Number(t.orders), cancelled: Number(t.cancelled), totalValue: String(t.totalValue), received: String(t.received), outstanding: String(t.outstanding) })),
   });
 });
 
@@ -150,10 +162,24 @@ reportsRouter.get('/customers', requirePermission('reports.view'), async (req, r
     outstanding: (Number(r.totalValue) - Number(r.creditUsed) - Number(r.received)).toFixed(2),
   }));
   if (fmt !== 'json') {
+    const rows = data.map((r) => [r.customerName, r.currency, r.orders, r.open, r.closed, r.totalValue, r.received, r.outstanding, r.creditAvailable, r.refunded]);
+    const totals = totalRows({ rows, currencyCol: 1 }, [2, 3, 4, 5, 6, 7, 8, 9]);
     return sendExport(res, fmt, {
       name: 'customer-balances',
       title: 'Customer Balances',
       subtitle: 'All customers with orders. Cancelled orders are not counted in value, received or outstanding.',
+      currencyCol: 1,
+      summary: totals.map((t) => ({
+        heading: t.currency ?? '',
+        boxes: [
+          { label: 'Customers', value: countText(t.count) },
+          { label: 'Order value', value: moneyText(t.sums[5], t.currency) },
+          { label: 'Received', value: moneyText(t.sums[6], t.currency) },
+          { label: 'Outstanding', value: moneyText(t.sums[7], t.currency) },
+          { label: 'Credit available', value: moneyText(t.sums[8], t.currency) },
+        ],
+      })),
+      totals,
       cols: [
         { header: 'Customer', width: 26 },
         { header: 'Currency', width: 9 },
@@ -166,7 +192,7 @@ reportsRouter.get('/customers', requirePermission('reports.view'), async (req, r
         { header: 'Credit available', type: 'money', width: 15 },
         { header: 'Refunded', type: 'money', width: 13 },
       ],
-      rows: data.map((r) => [r.customerName, r.currency, r.orders, r.open, r.closed, r.totalValue, r.received, r.outstanding, r.creditAvailable, r.refunded]),
+      rows,
     });
   }
   res.json({ customers: data });
@@ -233,10 +259,28 @@ reportsRouter.get('/sales', requirePermission('reports.view'), async (req, res) 
     averageOrder: (Number(r.totalValue) / Math.max(1, Number(r.orders))).toFixed(2),
   }));
   if (q.format !== 'json') {
+    const rows = data.map((r) => [r.salesName, r.currency, r.orders, r.open, r.closed, r.customers, r.totalValue, r.averageOrder, r.received, r.outstanding]);
+    // Customers are not added up (one customer can buy from two sales people); the average is worked out again.
+    const totals = totalRows({ rows, currencyCol: 1 }, [2, 3, 4, 6, 8, 9]).map((t) => ({
+      ...t,
+      cells: { ...t.cells, 7: t.sums[2] ? t.sums[6] / t.sums[2] : null },
+    }));
     return sendExport(res, q.format, {
       name: 'sales-wise-report',
       title: 'Sales-wise Report',
       subtitle: w.subtitle,
+      currencyCol: 1,
+      summary: totals.map((t) => ({
+        heading: t.currency ?? '',
+        boxes: [
+          { label: 'Sales people', value: countText(t.count) },
+          { label: 'Orders', value: countText(t.sums[2]) },
+          { label: 'Order value', value: moneyText(t.sums[6], t.currency) },
+          { label: 'Received', value: moneyText(t.sums[8], t.currency) },
+          { label: 'Outstanding', value: moneyText(t.sums[9], t.currency) },
+        ],
+      })),
+      totals,
       cols: [
         { header: 'Sales person', width: 22 },
         { header: 'Currency', width: 9 },
@@ -249,8 +293,9 @@ reportsRouter.get('/sales', requirePermission('reports.view'), async (req, res) 
         { header: 'Received', type: 'money', width: 15 },
         { header: 'Outstanding', type: 'money', width: 15 },
       ],
-      rows: data.map((r) => [r.salesName, r.currency, r.orders, r.open, r.closed, r.customers, r.totalValue, r.averageOrder, r.received, r.outstanding]),
-      footer: totalsByCurrency(data).map((t) => `${t.currency}: ${t.orders} orders · value ${money2(t.totalValue)} · received ${money2(t.received)} · outstanding ${money2(t.outstanding)}`),
+      rows,
+      // Plain "minus": the PDF's built-in font has no minus sign.
+      footer: ['Outstanding = order value minus customer credit used minus received. Customers are counted per sales person, so they are not added up.'],
     });
   }
   const totals = totalsByCurrency(data).map((t) => ({
@@ -296,12 +341,25 @@ reportsRouter.get('/products', requirePermission('reports.view'), async (req, re
     averagePrice: (Number(r.totalValue) / Math.max(Number(r.quantity), 0.001)).toFixed(2),
   }));
   if (q.format !== 'json') {
-    const byCur = new Map<string, number>();
-    for (const r of data) byCur.set(r.currency, (byCur.get(r.currency) ?? 0) + Number(r.totalValue));
+    // Metric tons: a line sold in MT counts its own quantity; other units use the MT figure Sales entered (blank if none).
+    const tonsOf = (r: (typeof data)[number]) => (r.unit === 'MT' ? Number(r.quantity) : Number(r.quantityMt) || null);
+    const rows = data.map((r) => [r.productName, r.unit, r.currency, r.orders, r.customers, Number(r.quantity), tonsOf(r), r.totalValue, r.averagePrice]);
+    // Metric tons and value are added up. Not "Quantity" (different units) or orders (one order can hold several products).
+    const totals = totalRows({ rows, currencyCol: 2 }, [6, 7]);
     return sendExport(res, q.format, {
       name: 'product-wise-report',
       title: 'Product-wise Report',
       subtitle: w.subtitle,
+      currencyCol: 2,
+      summary: totals.map((t) => ({
+        heading: t.currency ?? '',
+        boxes: [
+          { label: 'Product lines', value: countText(t.count) },
+          { label: 'Quantity (MT)', value: t.sums[6].toLocaleString('en-IN', { maximumFractionDigits: 3 }) },
+          { label: 'Product value', value: moneyText(t.sums[7], t.currency) },
+        ],
+      })),
+      totals,
       cols: [
         { header: 'Product', width: 26 },
         { header: 'Unit', width: 7 },
@@ -313,8 +371,7 @@ reportsRouter.get('/products', requirePermission('reports.view'), async (req, re
         { header: 'Value', type: 'money', width: 15 },
         { header: 'Average price', type: 'money', width: 13 },
       ],
-      rows: data.map((r) => [r.productName, r.unit, r.currency, r.orders, r.customers, Number(r.quantity), Number(r.quantityMt), r.totalValue, r.averagePrice]),
-      footer: [...byCur].map(([cur, v]) => `${cur}: product value ${money2(v)}`),
+      rows,
     });
   }
   res.json({ rows: data });
@@ -359,7 +416,9 @@ reportsRouter.get('/audit', requirePermission('audit.view'), async (req, res) =>
   const [rows] = await pool.query<RowDataPacket[]>(
     // Without an order filter, walk the newest entries first and stop at the page (STRAIGHT_JOIN keeps that plan).
     `SELECT ${q.orderNo ? '' : 'STRAIGHT_JOIN'} a.id, a.action, a.entity_type AS entityType, a.entity_id AS entityId, a.changes, a.ip_address AS ipAddress,
-            a.created_at AS createdAt, u.name AS userName, r.name AS userRole, o.id AS orderId, o.order_no AS orderNo
+            a.created_at AS createdAt, u.name AS userName, r.name AS userRole, o.id AS orderId, o.order_no AS orderNo,
+            EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = u.role_id
+                    AND rp.permission IN ('payments.verify', 'orders.close', 'credits.manage')) AS byFinance
      FROM audit_logs a
      LEFT JOIN users u ON u.id = a.user_id LEFT JOIN roles r ON r.id = u.role_id
      LEFT JOIN orders o ON o.id = a.order_id
@@ -367,5 +426,30 @@ reportsRouter.get('/audit', requirePermission('audit.view'), async (req, res) =>
     [...params, pageSize, (q.page - 1) * pageSize],
   );
   const [actions] = await pool.query<RowDataPacket[]>('SELECT DISTINCT action FROM audit_logs ORDER BY action');
-  res.json({ entries: rows, total: Number(count.n), page: q.page, pageSize, actions: actions.map((a) => a.action) });
+  const pricing = req.user!.canViewPricing;
+  const entries = rows.map(({ byFinance, ...e }) => (pricing ? e : { ...e, changes: auditDetailsWithoutMoney(e, Number(byFinance) === 1) }));
+  res.json({ entries, total: Number(count.n), page: q.page, pageSize, actions: actions.map((a) => a.action) });
 });
+
+/**
+ * Audit details for someone who may not see prices: who did what and when stays, the money goes.
+ * Payment and credit entries are only money, so their details are dropped; notes written by people who
+ * handle money can mention amounts, so those go too (same rule as the order history).
+ */
+function auditDetailsWithoutMoney(entry: Record<string, unknown>, byFinance: boolean): unknown {
+  if (entry.changes === null || entry.changes === undefined) return null;
+  if (entry.entityType === 'payment' || entry.entityType === 'credit') return null;
+  const asText = typeof entry.changes === 'string';
+  let details: unknown;
+  try {
+    details = asText ? JSON.parse(entry.changes as string) : entry.changes;
+  } catch {
+    return null; // unreadable details can't be checked, so they are not shown
+  }
+  let clean = withoutMoney(details);
+  if (byFinance && clean && typeof clean === 'object' && !Array.isArray(clean)) {
+    const { remarks: _remarks, ...rest } = clean as Record<string, unknown>;
+    clean = rest;
+  }
+  return asText ? JSON.stringify(clean) : clean;
+}

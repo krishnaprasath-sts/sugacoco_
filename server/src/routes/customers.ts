@@ -8,6 +8,7 @@ import { HttpError } from '../middleware/error.js';
 import { parse } from '../middleware/validate.js';
 import { audit, diff } from '../services/audit.js';
 import { AVAILABLE_SQL } from '../services/credit.js';
+import { stripPricing } from '../services/orders.js';
 
 export const customersRouter = Router();
 // Anyone who works with customers or their money may look them up.
@@ -119,7 +120,13 @@ customersRouter.get('/:id', async (req, res) => {
      FROM orders WHERE customer_id = ? ORDER BY pi_date DESC, id DESC`,
     [id],
   );
-  res.json({ customer, orders, credit: await customerCredit(id) });
+  // Order values and credit balances are money: only for people who may see prices.
+  const pricing = req.user!.canViewPricing;
+  res.json({
+    customer,
+    orders: pricing ? orders : orders.map((o) => stripPricing(o, ['totalValue'])),
+    credit: pricing ? await customerCredit(id) : [],
+  });
 });
 
 customersRouter.post('/', requirePermission('customers.manage'), async (req, res) => {

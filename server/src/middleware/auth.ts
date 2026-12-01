@@ -35,6 +35,15 @@ export async function sessionUser(req: Request): Promise<AuthUser | null> {
 }
 
 /**
+ * Use after requireAuth, on screens that are only money (credit ledger, money tiles).
+ * Some permissions open a screen without giving "See prices and payments"; this keeps the money out for them.
+ */
+export const requirePricing: RequestHandler = (req, _res, next) => {
+  if (!req.user?.canViewPricing) throw new HttpError(403, 'You do not have access to prices and payments');
+  next();
+};
+
+/**
  * Use after requireAuth. Passes if the user's role has ANY of the given permissions.
  * Example: router.post('/', requirePermission('payments.verify'), handler)
  */

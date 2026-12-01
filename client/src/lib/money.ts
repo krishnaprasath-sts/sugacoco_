@@ -11,5 +11,14 @@ export function parseNum(value: string): number {
   return Number(cleaned);
 }
 
-/** All amounts are in Indian Rupees (client request). */
-export const CURRENCIES = ['INR'] as const;
+/**
+ * Currencies an order can be in (same list as server/src/lib/money.ts). The first one is the default.
+ * Amounts in different currencies are never added together: totals are always shown per currency.
+ */
+export const CURRENCIES = ['INR', 'USD', 'EUR'] as const;
+
+const SYMBOL: Record<string, string> = { INR: '₹', USD: '$', EUR: '€' };
+/** "₹", "$", "€". An unknown code is returned as it is. */
+export const currencySymbol = (currency: string) => SYMBOL[currency] ?? currency;
+/** Text for a currency choice: "USD ($)". */
+export const currencyLabel = (currency: string) => (SYMBOL[currency] ? `${currency} (${SYMBOL[currency]})` : currency);
