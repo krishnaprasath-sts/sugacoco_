@@ -42,7 +42,7 @@ export default function PackagingQueuePage() {
   const all = useMemo(() => data?.active ?? [], [data]);
   const n = (s: string) => all.filter((r) => r.status === s).length;
 
-  // Issues first (they block shipping), then oldest first.
+  // Issues first (they block shipping), then newest first (the order the server sends).
   const shown = useMemo(() => {
     const term = search.trim().toLowerCase();
     return all
@@ -55,7 +55,7 @@ export default function PackagingQueuePage() {
 
   return (
     <Box>
-      <PageHeader overline={`Welcome back, ${me?.name ?? ''}`} title="Packaging Queue" subtitle="Orders passed by QC. Issues first, then oldest first." />
+      <PageHeader overline={`Welcome back, ${me?.name ?? ''}`} title="Packaging Queue" subtitle="Orders passed by QC. Issues first, then newest first." />
       <Grid container spacing={2.5} sx={{ mb: 3 }}>
         {[
           { label: 'Not started', color: 'violet' as const, icon: <HourglassEmptyOutlined />, value: n('AWAITING_PACKAGING') },

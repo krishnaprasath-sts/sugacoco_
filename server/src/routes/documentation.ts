@@ -13,7 +13,7 @@ import { parse } from '../middleware/validate.js';
 import { audit, diff } from '../services/audit.js';
 import { changeStatus, lockOrder } from '../services/workflow.js';
 import { notifyBalanceDue } from '../services/notify.js';
-import { ordersInStatuses } from '../services/queue.js';
+import { NEWEST_FIRST, ordersInStatuses } from '../services/queue.js';
 import type { OrderStatus } from '../workflow/statuses.js';
 import { optionalDate } from '../lib/validation.js';
 
@@ -274,7 +274,7 @@ documentationRouter.get('/queue', async (_req, res) => {
                  (SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = o.id AND cb.loading_date IS NOT NULL) AS loadedCount,
                  (SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = o.id AND cb.gate_in_date IS NOT NULL) AS gatedCount,
                  (SELECT COUNT(*) FROM bill_releases br WHERE br.order_id = o.id AND br.release_status = 'RELEASED') AS releasedCount`;
-  const rows = await ordersInStatuses(DOCS_EDITABLE, 'o.status_changed_at ASC', extra);
+  const rows = await ordersInStatuses(DOCS_EDITABLE, NEWEST_FIRST, extra);
   res.json({
     orders: rows.map((r) => ({
       ...r,

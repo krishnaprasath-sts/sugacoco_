@@ -138,12 +138,12 @@ function QueueCard({ row, done }: { row: QcQueueRow; done?: boolean }) {
   );
 }
 
-/** QC home: counts by stage and the next few orders due. */
+/** QC home: counts by stage and the latest few orders (newest arrival first). */
 export default function QcDashboardPage() {
   const { data: me } = useMe();
   const { data, isPending, error, refetch } = useQcQueue();
   const active = data?.active ?? [];
-  const dueNext = active.slice(0, 5); // list is already sorted by earliest ready date
+  const dueNext = active.slice(0, 5); // list arrives newest first, so an order that just came in is on top
   const count = (pred: (r: QcQueueRow) => boolean) => active.filter(pred).length;
 
   return (
@@ -168,7 +168,7 @@ export default function QcDashboardPage() {
 
       <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}>
         <Typography variant="h6" component="h2">
-          Due next
+          Latest orders
         </Typography>
         {active.length > dueNext.length && (
           <Button component={RouterLink} to="/qc/queue" size="small">
@@ -203,7 +203,7 @@ export function QcQueueListPage() {
       <PageHeader
         overline="QC / Production"
         title={`In QC / Production${data ? ` (${active.length})` : ''}`}
-        subtitle="Payment-confirmed orders. Earliest ready date first."
+        subtitle="Payment-confirmed orders. Newest first."
       />
       {box}
       {error && <ErrorState error={error} onRetry={() => refetch()} />}

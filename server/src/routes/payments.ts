@@ -108,7 +108,7 @@ paymentsRouter.post('/:id/verify', async (req, res) => {
   res.json({ ok: true, orderId });
 });
 
-/** Orders waiting for Accounts, oldest first, plus recently verified payments. */
+/** Orders waiting for Accounts, newest first, plus recently verified payments. */
 paymentsRouter.get('/queue', async (_req, res) => {
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT o.id, o.order_no AS orderNo, o.pi_number AS piNumber, o.currency, o.status,
@@ -126,7 +126,7 @@ paymentsRouter.get('/queue', async (_req, res) => {
           AND p.payment_type = IF(o.status = 'AWAITING_ADVANCE_VERIFICATION', 'ADVANCE', 'BALANCE')
      LEFT JOIN users u ON u.id = p.recorded_by
      WHERE o.status IN ('AWAITING_ADVANCE_VERIFICATION', 'AWAITING_BALANCE_VERIFICATION')
-     ORDER BY COALESCE(p.recorded_at, o.status_changed_at) ASC`,
+     ORDER BY COALESCE(p.recorded_at, o.status_changed_at) DESC, o.id DESC`,
   );
   const [recent] = await pool.query<RowDataPacket[]>(
     // STRAIGHT_JOIN: walk the newest verifications first and stop at 30 (otherwise MariaDB may start from customers and sort everything).

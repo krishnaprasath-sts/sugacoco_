@@ -5,11 +5,14 @@ import { api } from '../lib/api';
 import type { OrderStatus, PackagingStatus } from '../workflow/statuses';
 
 
+/** Every list and summary an order change can affect. */
+export const ORDER_DATA_KEYS = ['orders', 'qc', 'packaging', 'documentation', 'payments', 'accounts', 'admin', 'credits', 'customer', 'customers', 'reports'];
+
 /** Invalidate everything an order change can affect. */
 export function useRefresh(orderId?: number) {
   const qc = useQueryClient();
   return () => {
-    for (const key of ['orders', 'qc', 'packaging', 'documentation', 'payments', 'accounts', 'admin', 'credits', 'customer', 'customers', 'reports']) {
+    for (const key of ORDER_DATA_KEYS) {
       qc.invalidateQueries({ queryKey: [key] });
     }
     if (orderId) qc.invalidateQueries({ queryKey: ['order', orderId] });

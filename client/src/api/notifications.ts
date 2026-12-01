@@ -1,5 +1,7 @@
+import { useEffect, useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { ORDER_DATA_KEYS } from './stages';
 
 export type Notification = {
   id: number;
@@ -11,13 +13,35 @@ export type Notification = {
   createdAt: string;
 };
 
-export const useNotifications = () =>
-  useQuery({
+/**
+ * The signed-in person's notifications, checked every 15 s.
+ * A new notification means an order just moved (usually into this person's department), so the lists
+ * on screen are reloaded at the same moment: the order shows in the queue as soon as the bell does.
+ */
+export function useNotifications() {
+  const qc = useQueryClient();
+  const query = useQuery({
     queryKey: ['notifications'],
     queryFn: () => api<{ notifications: Notification[]; unread: number }>('/notifications'),
-    refetchInterval: 30_000,
+    refetchInterval: 15_000,
     refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true, // coming back to the tab shows what arrived meanwhile
   });
+
+  const newest = query.data ? (query.data.notifications[0]?.id ?? 0) : null;
+  const seen = useRef<number | null>(null);
+  useEffect(() => {
+    if (newest === null) return;
+    // First load only records where we are; later, a higher id is a notification that just arrived.
+    if (seen.current !== null && newest > seen.current) {
+      for (const key of ORDER_DATA_KEYS) qc.invalidateQueries({ queryKey: [key] });
+      qc.invalidateQueries({ queryKey: ['order'] }); // an order page that is open right now
+    }
+    seen.current = Math.max(seen.current ?? 0, newest);
+  }, [newest, qc]);
+
+  return query;
+}
 
 export function useMarkRead() {
   const qc = useQueryClient();

@@ -125,7 +125,7 @@ export default function VerificationQueuePage() {
       <PageHeader
         overline="Accounts"
         title="Verification Queue"
-        subtitle={`Check each payment against the company bank statement before approving. Oldest first. Updated ${now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.`}
+        subtitle={`Check each payment against the company bank statement before approving. Newest first. Updated ${now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.`}
       />
       <MoneySummary />
 

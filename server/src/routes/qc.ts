@@ -86,7 +86,7 @@ qcRouter.post('/orders/:id/updates', async (req, res) => {
   res.status(201).json({ ok: true });
 });
 
-/** Orders at the QC stage (oldest first) and orders recently sent to Packaging. */
+/** Orders at the QC stage (newest arrival / latest change first) and orders recently sent to Packaging. */
 qcRouter.get('/queue', async (_req, res) => {
   const columns = `
     SELECT o.id, o.order_no AS orderNo, o.pi_number AS piNumber, o.status, o.status_changed_at AS statusChangedAt,
@@ -101,7 +101,7 @@ qcRouter.get('/queue', async (_req, res) => {
   const [active] = await pool.query<RowDataPacket[]>(
     `${columns} FROM orders o JOIN customers c ON c.id = o.customer_id
      WHERE o.status IN (${QC_WORKING.map(() => '?').join(',')})
-     ORDER BY (o.expected_ready_date IS NULL), o.expected_ready_date, o.status_changed_at`,
+     ORDER BY o.status_changed_at DESC, o.id DESC`,
     QC_WORKING,
   );
   // The 20 latest hand-overs come from the history index; details are worked out for those 20 only.

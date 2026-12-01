@@ -12,7 +12,10 @@ export const ORDER_CARD_SELECT = `
             FROM order_items i WHERE i.order_id = o.id) AS products
   FROM orders o JOIN customers c ON c.id = o.customer_id`;
 
-export async function ordersInStatuses(statuses: OrderStatus[], orderBy = 'o.status_changed_at ASC', extraSelect = '') {
+/** Newest arrival / latest change on top, so an order that just moved in is the first thing the team sees. */
+export const NEWEST_FIRST = 'o.status_changed_at DESC, o.id DESC';
+
+export async function ordersInStatuses(statuses: OrderStatus[], orderBy = NEWEST_FIRST, extraSelect = '') {
   const [rows] = await pool.query<RowDataPacket[]>(
     `${ORDER_CARD_SELECT.replace('FROM orders o', `${extraSelect ? `, ${extraSelect}` : ''} FROM orders o`)}
      WHERE o.status IN (${statuses.map(() => '?').join(',')})

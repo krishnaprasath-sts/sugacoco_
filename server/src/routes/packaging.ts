@@ -8,7 +8,7 @@ import { HttpError } from '../middleware/error.js';
 import { parse } from '../middleware/validate.js';
 import { audit } from '../services/audit.js';
 import { changeStatus, lockOrder } from '../services/workflow.js';
-import { ordersInStatuses, recentlyMoved } from '../services/queue.js';
+import { NEWEST_FIRST, ordersInStatuses, recentlyMoved } from '../services/queue.js';
 import type { OrderStatus } from '../workflow/statuses.js';
 import { optionalDate } from '../lib/validation.js';
 
@@ -87,7 +87,7 @@ packagingRouter.get('/queue', async (_req, res) => {
   const media = `(SELECT COUNT(*) FROM order_documents d WHERE d.order_id = o.id AND d.deleted_at IS NULL
                     AND d.category IN ('PACKAGING_IMAGE','PACKAGING_DOC')) AS mediaCount,
                  (SELECT p.quantity_packed FROM packaging_updates p WHERE p.order_id = o.id ORDER BY p.id DESC LIMIT 1) AS quantityPacked`;
-  const active = await ordersInStatuses(PACKAGING_WORKING, 'o.status_changed_at ASC', media);
+  const active = await ordersInStatuses(PACKAGING_WORKING, NEWEST_FIRST, media);
   const sent = await recentlyMoved(PACKAGING_WORKING, 'READY_FOR_DOCUMENTATION', 5);
   const [[{ sentTotal }]] = await pool.query<RowDataPacket[]>(
     `SELECT COUNT(DISTINCT order_id) AS sentTotal FROM order_status_history
