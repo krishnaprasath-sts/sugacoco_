@@ -6,7 +6,7 @@ import CloseRounded from '@mui/icons-material/CloseRounded';
 import { useDismissNotification, useMarkRead, useNotifications, type Notification } from '../api/notifications';
 import { formatDateTime } from '../lib/format';
 
-/** Bell in the top bar: new work and status changes for the signed-in person. Checks every 30 s. */
+/** Bell in the top bar: new work and status changes for the signed-in person. Checks every 15 s. */
 export default function NotificationBell() {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const { data } = useNotifications();

@@ -51,7 +51,7 @@ accountsRouter.get('/final-queue', requirePermission('orders.close'), async (_re
             o.status, o.status_changed_at AS statusChangedAt, c.company_name AS customerName,
             ${RECEIVED} AS received
      FROM orders o JOIN customers c ON c.id = o.customer_id
-     WHERE o.status = 'AWAITING_FINAL_VERIFICATION' ORDER BY o.status_changed_at`,
+     WHERE o.status = 'AWAITING_FINAL_VERIFICATION' ORDER BY o.status_changed_at DESC, o.id DESC`,
   );
   res.json({ orders: rows });
 });
