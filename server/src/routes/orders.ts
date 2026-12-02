@@ -5,6 +5,7 @@ import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
 import { pool, withTransaction } from '../db/pool.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
+import { can } from '../auth/users.js';
 import { HttpError } from '../middleware/error.js';
 import { parse } from '../middleware/validate.js';
 import { audit, diff } from '../services/audit.js';
@@ -16,7 +17,7 @@ import { amount, optionalDate, quantity, requiredDate, unitPrice } from '../lib/
 import { availableCredit } from '../services/credit.js';
 import { CHECK_KEYS, setCheck } from '../services/checks.js';
 import { notifyTeam } from '../services/notify.js';
-import { activeOptions, assertShippingCharge, resolveOptions } from './options.js';
+import { activeOptions, assertShippingCharge, freightIncluded, resolveOptions } from './options.js';
 
 export const ordersRouter = Router();
 ordersRouter.use(requireAuth);
@@ -239,18 +240,19 @@ ordersRouter.post('/', requirePermission('orders.create'), async (req, res) => {
   await resolveProducts(input);
   await resolveLists(input);
   // CIF, DAP, DDP: sea freight is included, so the shipping charge must be entered. Not needed for FOB.
-  await assertShippingCharge(pool, input.incoterm, input.shippingCharge);
+  const freight = await freightIncluded(pool, input.incoterm);
+  assertShippingCharge(freight, input.incoterm, input.shippingCharge);
   const calc = calculate(input);
 
   try {
     const id = await withTransaction(async (conn) => {
       const [result] = await conn.query<ResultSetHeader>(
         `INSERT INTO orders (customer_id, pi_number, pi_date, currency, total_value, shipping_charge, advance_percent, advance_amount,
-                             balance_amount, payment_terms, incoterm, manufacturing_unit, destination_country, destination_port,
+                             balance_amount, payment_terms, incoterm, freight_included, manufacturing_unit, destination_country, destination_port,
                              remarks, pre_production_remarks, packaging_types, status, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AWAITING_ADVANCE_VERIFICATION', ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AWAITING_ADVANCE_VERIFICATION', ?)`,
         [input.customerId, input.piNumber, input.piDate, input.currency, toDecimal(calc.total), toDecimal(calc.shipping), calc.advancePercent,
-         toDecimal(calc.advance), toDecimal(calc.balance), input.paymentTerms, input.incoterm, input.manufacturingUnit,
+         toDecimal(calc.advance), toDecimal(calc.balance), input.paymentTerms, input.incoterm, freight ? 1 : 0, input.manufacturingUnit,
          input.destinationCountry, input.destinationPort, input.remarks, input.preProductionRemarks, listJson(input.packagingTypes), req.user!.id],
       );
       const orderId = result.insertId;
@@ -296,7 +298,8 @@ ordersRouter.patch('/:id', requirePermission('orders.create'), async (req, res) 
   const [oldItems] = await pool.query<RowDataPacket[]>('SELECT product_name FROM order_items WHERE order_id = ?', [id]);
   await resolveProducts(input, oldItems.map((r) => String(r.product_name)));
   await resolveLists(input, { incoterm: before.incoterm, manufacturingUnit: before.manufacturingUnit, packagingTypes: parseList(before.packagingTypes) });
-  await assertShippingCharge(pool, input.incoterm, input.shippingCharge);
+  const freight = await freightIncluded(pool, input.incoterm, { incoterm: before.incoterm, freightIncluded: before.freightIncluded === 1 });
+  assertShippingCharge(freight, input.incoterm, input.shippingCharge);
 
   try {
     await withTransaction(async (conn) => {
@@ -329,10 +332,10 @@ ordersRouter.patch('/:id', requirePermission('orders.create'), async (req, res) 
       const calc = calculate(input, Number(locked.credit_applied_amount));
       await conn.query(
         `UPDATE orders SET customer_id = ?, pi_number = ?, pi_date = ?, currency = ?, total_value = ?, shipping_charge = ?, advance_percent = ?,
-                advance_amount = ?, balance_amount = ?, payment_terms = ?, incoterm = ?, manufacturing_unit = ?, destination_country = ?,
+                advance_amount = ?, balance_amount = ?, payment_terms = ?, incoterm = ?, freight_included = ?, manufacturing_unit = ?, destination_country = ?,
                 destination_port = ?, remarks = ?, pre_production_remarks = ?, packaging_types = ?, updated_by = ? WHERE id = ?`,
         [input.customerId, input.piNumber, input.piDate, input.currency, toDecimal(calc.total), toDecimal(calc.shipping), calc.advancePercent,
-         toDecimal(calc.advance), toDecimal(calc.balance), input.paymentTerms, input.incoterm, input.manufacturingUnit, input.destinationCountry,
+         toDecimal(calc.advance), toDecimal(calc.balance), input.paymentTerms, input.incoterm, freight ? 1 : 0, input.manufacturingUnit, input.destinationCountry,
          input.destinationPort, input.remarks, input.preProductionRemarks, listJson(input.packagingTypes), req.user!.id, id],
       );
       await conn.query('DELETE FROM order_items WHERE order_id = ?', [id]);
@@ -443,8 +446,9 @@ ordersRouter.post('/:id/credit-applications', requirePermission('payments.record
 });
 
 /**
- * Change the amounts payable on an open order at any time (change request A2: no price lock).
- * Accounts or Sales; needs "See prices and payments". Products and unit prices stay as registered.
+ * Change the amounts payable on an open order (change request A2: no price lock).
+ * Accounts can do it at any time. Sales only until Accounts approves the advance, like the rest of the order:
+ * afterwards what the customer owes is Accounts' decision. Products and unit prices stay as registered.
  */
 ordersRouter.patch('/:id/amounts', requirePermission('payments.verify', 'orders.create'), async (req, res) => {
   if (!req.user!.canViewPricing) throw new HttpError(403, 'You do not have access to prices and payments');
@@ -459,14 +463,19 @@ ordersRouter.patch('/:id/amounts', requirePermission('payments.verify', 'orders.
     req.body,
   );
   await withTransaction(async (conn) => {
-    assertEditable((await lockOrder(conn, id)).status);
+    const { status } = await lockOrder(conn, id);
+    assertEditable(status);
+    if (!can(req.user, 'payments.verify') && !(await salesCanEdit(id, status))) {
+      throw new HttpError(403, 'After the advance is approved, only Accounts can change the amounts payable');
+    }
     const [[o]] = await conn.query<RowDataPacket[]>(
-      `SELECT total_value AS totalValue, shipping_charge AS shippingCharge, advance_amount AS advanceAmount, balance_amount AS balanceAmount, incoterm
+      `SELECT total_value AS totalValue, shipping_charge AS shippingCharge, advance_amount AS advanceAmount, balance_amount AS balanceAmount, incoterm,
+              freight_included AS freightIncluded
        FROM orders WHERE id = ?`,
       [id],
     );
     // The shipping charge cannot be taken off an order whose incoterm includes sea freight.
-    await assertShippingCharge(conn, o.incoterm, body.shippingCharge);
+    assertShippingCharge(o.freightIncluded === 1, o.incoterm, body.shippingCharge);
     const [[lines]] = await conn.query<RowDataPacket[]>('SELECT COALESCE(SUM(line_total), 0) AS n FROM order_items WHERE order_id = ?', [id]);
     const total = round2(Number(lines.n) + body.shippingCharge);
     const after = {
@@ -481,8 +490,9 @@ ordersRouter.patch('/:id/amounts', requirePermission('payments.verify', 'orders.
       'UPDATE orders SET total_value = ?, shipping_charge = ?, advance_amount = ?, balance_amount = ?, advance_percent = ?, updated_by = ? WHERE id = ?',
       [after.totalValue, after.shippingCharge, after.advanceAmount, after.balanceAmount, percentOf(body.advanceAmount, total), req.user!.id, id],
     );
-    await audit(req, { action: 'ORDER_AMOUNTS_UPDATED', entityType: 'order', entityId: id, orderId: id, changes: { ...changes, remarks: body.remarks } }, conn);
-    await notifyTeam(conn, req.user!.id, id, { title: 'Amounts payable changed', message: body.remarks, permissions: ['payments.verify'], creator: true });
+    await audit(req, { action: 'ORDER_AMOUNTS_UPDATED', entityType: 'order', entityId: id, orderId: id, changes: { ...changes, amountChangeReason: body.remarks } }, conn);
+    // No amounts and no free text in the notification: the Sales person who created the order may not see prices any more.
+    await notifyTeam(conn, req.user!.id, id, { title: 'Amounts payable changed', message: 'Open the order to see the new amounts', permissions: ['payments.verify'], creator: true });
   });
   res.json(await getOrderDetail(id, req.user!));
 });

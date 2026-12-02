@@ -51,21 +51,27 @@ export async function resolveOptions(key: OptionListKey, values: string[], field
 }
 
 /**
- * Sea freight is included in this incoterm (CIF, DAP, DDP …), so an order with it must carry a shipping charge.
- * Looks at hidden options too: an order keeps its incoterm after the option is hidden.
+ * Is sea freight included in this incoterm (CIF, DAP, DDP …)? Then the order must carry a shipping charge.
+ * The answer is saved on the order (orders.freight_included). `saved` is what the order has now: when its
+ * incoterm is no longer in the list under that name (renamed or deleted), the saved answer is kept.
  */
-export async function incotermNeedsShipping(db: Pool | PoolConnection, incoterm: string | null | undefined): Promise<boolean> {
+export async function freightIncluded(
+  db: Pool | PoolConnection,
+  incoterm: string | null | undefined,
+  saved?: { incoterm: string | null; freightIncluded: boolean },
+): Promise<boolean> {
   if (!incoterm) return false;
   const [[row]] = await db.query<RowDataPacket[]>(
     "SELECT needs_shipping FROM option_lists WHERE list_key = 'INCOTERM' AND label = ? LIMIT 1",
     [incoterm],
   );
-  return row?.needs_shipping === 1;
+  if (row) return row.needs_shipping === 1;
+  return !!saved && saved.incoterm === incoterm && saved.freightIncluded;
 }
 
-/** Throws a field error when the incoterm includes sea freight and no shipping charge is entered. */
-export async function assertShippingCharge(db: Pool | PoolConnection, incoterm: string | null | undefined, shippingCharge: number | null | undefined) {
-  if (Number(shippingCharge ?? 0) > 0 || !(await incotermNeedsShipping(db, incoterm))) return;
+/** Throws a field error when sea freight is included and no shipping charge is entered. */
+export function assertShippingCharge(included: boolean, incoterm: string | null | undefined, shippingCharge: number | null | undefined) {
+  if (!included || Number(shippingCharge ?? 0) > 0) return;
   throw new HttpError(400, 'Please check the highlighted fields', {
     fields: { shippingCharge: `Enter the shipping charge: sea freight is included in ${incoterm}` },
   });

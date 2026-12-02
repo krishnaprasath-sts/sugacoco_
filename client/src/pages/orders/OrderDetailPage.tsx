@@ -72,18 +72,23 @@ const openDeliverySteps = (d: OrderDetail) => d.checks.filter((c) => c.delivery 
 
 /** Which department acts next. */
 function waitingOn(d: OrderDetail): Department {
-  if (balanceHandoff(d)) return d.order.balanceAmount !== undefined && Number(d.order.balanceAmount) === 0 ? 'ACCOUNTS' : 'SALES';
-  if (d.order.status === 'AWAITING_DELIVERY') {
-    // The first open step that is not waiting for another one.
-    const open = openDeliverySteps(d);
-    return (open.find((c) => !c.waitingFor) ?? open[0])?.team ?? 'DOCUMENTATION';
-  }
-  return STATUS[d.order.status].owner!;
+  // The server works this out (it knows the amounts even when this user may not see them).
+  return d.nextTeam ?? STATUS[d.order.status].owner!;
 }
 
 /** Shown to people who are waiting on another department, when the stage name alone does not say why. */
 function handoffNote(d: OrderDetail): string | null {
-  if (balanceHandoff(d)) return 'All containers have gated in. The Bill of Lading is released once the balance payment is approved.';
+  if (d.advanceWaitingForSales) {
+    return 'Sales has not recorded the advance payment yet. The Approve option appears here once Sales records it with the SWIFT copy.';
+  }
+  if (balanceHandoff(d)) {
+    return d.nextTeam === 'ACCOUNTS'
+      ? 'All containers have gated in and no balance is payable. Accounts confirms it, then the Bill of Lading can be released.'
+      : 'All containers have gated in. The Bill of Lading is released once the balance payment is approved.';
+  }
+  if ((d.order.status === 'ADVANCE_REJECTED' || d.order.status === 'BALANCE_REJECTED') && d.nextTeam === 'ACCOUNTS') {
+    return 'Nothing is payable any more. Accounts confirms it so the order can move on.';
+  }
   if (d.order.status === 'DOCUMENTATION_IN_PROGRESS') return 'Documentation is loading the containers and recording gate-in.';
   if (d.order.status === 'AWAITING_DOCUMENT_RELEASE') return 'The balance is approved. Documentation releases the Bill of Lading.';
   if (d.order.status === 'AWAITING_DELIVERY') {
@@ -99,7 +104,8 @@ function nextStep(d: OrderDetail): string | null {
   const { order, permissions: p } = d;
   switch (order.status) {
     case 'AWAITING_ADVANCE_VERIFICATION':
-      if (d.missingAtAdvance.length) return `Sales still has to attach: ${d.missingAtAdvance.join(', ')}. Then the advance can be approved.`;
+      if (d.advanceWaitingForSales) return 'Record the advance payment and attach the SWIFT copy. Accounts can approve it only after that.';
+      if (d.missingAtAdvance.length && !p.uploadCategories.includes('PI')) return `Sales still has to attach: ${d.missingAtAdvance.join(', ')}. Then the advance can be approved.`;
       return p.confirmNoPaymentType === 'ADVANCE' ? 'No advance is payable. Confirm it to send the order to QC.' : 'Check the advance in the bank, then approve or reject it.';
     case 'AWAITING_QC':
       return 'Start QC: record the sourcing and quality status.';
@@ -123,6 +129,9 @@ function nextStep(d: OrderDetail): string | null {
       return 'Add the loading date and the gate-in date for every container (edit a container to add them). Sales records the balance once all have gated in.';
     case 'AWAITING_BALANCE_VERIFICATION':
       return 'Check the balance payment in the bank, then approve or reject it.';
+    case 'ADVANCE_REJECTED':
+    case 'BALANCE_REJECTED':
+      return p.confirmNoPaymentType ? 'Nothing is payable any more. Confirm it to move the order on.' : null;
     case 'AWAITING_DOCUMENT_RELEASE': {
       const gated = allGated(d);
       const released = d.billReleases.some((b) => b.releaseStatus === 'RELEASED');
@@ -297,6 +306,10 @@ export default function OrderDetailPage() {
               permissions.canRecordBalance ? (
                 <Button color="inherit" size="small" onClick={() => setRecording('BALANCE')} sx={{ whiteSpace: 'nowrap' }}>
                   Record balance
+                </Button>
+              ) : data.advanceWaitingForSales && permissions.canRecordAdvance ? (
+                <Button color="inherit" size="small" onClick={() => setRecording('ADVANCE')} sx={{ whiteSpace: 'nowrap' }}>
+                  Record advance
                 </Button>
               ) : undefined
             }

@@ -101,10 +101,12 @@ export default function OrderFormPage() {
   const [packagingTypes, setPackagingTypes] = useState<string[]>([]);
   const options = useOptions();
   // CIF, DAP, DDP: sea freight is included, so the shipping charge is required. Not for FOB.
-  const freightIncluded = useShippingIncoterms().includes(incoterm);
+  const savedOrder = existing.data?.order;
+  const freightIncluded = useShippingIncoterms().includes(incoterm) || (!!savedOrder?.freightIncluded && savedOrder.incoterm === incoterm);
   // "Shipping charges" toggle: always on for CIF / DAP / DDP (mandatory), the user's choice for FOB.
   const [shippingToggle, setShippingToggle] = useState(false);
-  const shippingOn = freightIncluded || shippingToggle;
+  // Also on when the server asks for the charge (e.g. an incoterm was flagged a moment ago), so its message has a field to show on.
+  const shippingOn = freightIncluded || shippingToggle || !!fieldErrors(save.error).shippingCharge;
   const [shippingMissing, setShippingMissing] = useState(false);
   /** Files that must be chosen before a new order can be submitted. */
   const [missingFiles, setMissingFiles] = useState<string[]>([]);
@@ -128,7 +130,8 @@ export default function OrderFormPage() {
   function chooseCustomer(c: Customer | null) {
     setCustomer(c);
     if (!c) return;
-    if (c.manufacturingUnit) setManufacturingUnit((v) => v || c.manufacturingUnit || '');
+    // Only a unit that can still be chosen (a hidden one would be refused when saving).
+    if (c.manufacturingUnit && options.MANUFACTURING_UNIT.includes(c.manufacturingUnit)) setManufacturingUnit((v) => v || c.manufacturingUnit || '');
     if (c.country) setDestinationCountry((v) => v || c.country || '');
   }
   // Credit info for whichever customer is selected now.
@@ -136,7 +139,7 @@ export default function OrderFormPage() {
 
   // Edit: copy the saved order into the form once.
   useEffect(() => {
-    if (!editId || initialized || !existing.data) return;
+    if (!editId || initialized || !existing.data || !existing.isFetchedAfterMount) return;
     const { order, items: saved, customer: savedCustomer } = existing.data;
     setCustomer(savedCustomer as unknown as Customer);
     setPiNumber(order.piNumber);
@@ -169,7 +172,7 @@ export default function OrderFormPage() {
     setPreProductionRemarks(order.preProductionRemarks ?? '');
     setPackagingTypes(order.packagingTypes ?? []);
     setInitialized(true);
-  }, [editId, initialized, existing.data]);
+  }, [editId, initialized, existing.data, existing.isFetchedAfterMount]);
 
   // Live totals (same rounding as the server)
   const totals = useMemo(() => {
@@ -193,15 +196,33 @@ export default function OrderFormPage() {
     return { lines, products, shipping, total, advance, auto, balance, percent };
   }, [items, shippingCharge, shippingOn, advanceAmount, balanceOverride, existing.data]);
 
-  const errors = fieldErrors(save.error);
+  /** Amounts typed in a way that is not a number ("5000 USD"): caught here, never silently saved as empty. */
+  const [typos, setTypos] = useState<Record<string, string>>({});
+  const errors: Record<string, string> = { ...fieldErrors(save.error), ...typos };
   const general = formError(save.error);
   const [uploading, setUploading] = useState(false);
+  // The SWIFT copy is mandatory at order creation: when an advance amount is entered, the payment is
+  // recorded with the order, so Accounts always has something to approve.
+  const advanceRequired = !editId && totals.advance > 0;
+  const advanceOn = !editId && (recordAdvance || advanceRequired);
+  const advanceReceived = numOrUndef(adv.amount) ?? (advanceRequired ? totals.advance : undefined);
 
   const updateItem = (key: number, patch: Partial<ItemRow>) =>
     setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
+    const notNumber = (v: string | null) => !!v && v.trim() !== '' && Number.isNaN(parseNum(v));
+    const bad: Record<string, string> = {};
+    if (shippingOn && notNumber(shippingCharge)) bad.shippingCharge = 'Enter a number only, e.g. 1250.50';
+    if (notNumber(advanceAmount)) bad.advanceAmount = 'Enter a number only, e.g. 1250.50';
+    if (notNumber(balanceOverride)) bad.balanceAmount = 'Enter a number only, e.g. 1250.50';
+    if (advanceOn && notNumber(adv.amount)) bad.amount = 'Enter a number only, e.g. 1250.50';
+    setTypos(bad);
+    if (Object.keys(bad).length) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     // With shipping charges switched on (always for CIF / DAP / DDP) the amount must be entered.
     if (shippingOn && !(parseNum(shippingCharge) > 0)) {
       setShippingMissing(true);
@@ -213,7 +234,7 @@ export default function OrderFormPage() {
       const missing = [
         !files.PI.length && 'PI',
         !files.QUOTATION.length && 'Quotation',
-        recordAdvance && !files.ADVANCE_VOUCHER.length && 'SWIFT copy of the advance payment',
+        advanceOn && !files.ADVANCE_VOUCHER.length && 'SWIFT copy of the advance payment',
       ].filter((v): v is string => !!v);
       setMissingFiles(missing);
       if (missing.length) {
@@ -248,9 +269,9 @@ export default function OrderFormPage() {
         unitPrice: numOrUndef(i.unitPrice) as number,
       })),
       advancePayment:
-        !editId && recordAdvance
+        advanceOn
           ? {
-              amount: numOrUndef(adv.amount) as number,
+              amount: advanceReceived as number,
               paymentDate: adv.paymentDate || null,
               bankReference: textOrNull(adv.bankReference),
               payerBank: textOrNull(adv.payerBank),
@@ -279,6 +300,8 @@ export default function OrderFormPage() {
     setUploading(true);
     for (const category of Object.keys(files) as (keyof typeof files)[]) {
       if (!files[category].length) continue;
+      // A SWIFT copy chosen and then left behind (the advance was cleared) is not sent: it has no payment.
+      if (category === 'ADVANCE_VOUCHER' && !result.advancePaymentId) continue;
       try {
         await uploadDocuments(orderId, files[category], {
           category: category as DocumentCategory,
@@ -686,22 +709,25 @@ export default function OrderFormPage() {
                 <Card>
                   <CardContent>
                     <FormControlLabel
-                      control={<Switch checked={recordAdvance} onChange={(e) => setRecordAdvance(e.target.checked)} />}
-                      label={<Typography variant="subtitle1">Customer has already reported the advance payment</Typography>}
+                      control={<Switch checked={advanceOn} disabled={advanceRequired} onChange={(e) => setRecordAdvance(e.target.checked)} />}
+                      label={<Typography variant="subtitle1">Advance payment and SWIFT copy</Typography>}
                     />
                     <Typography variant="body2" sx={{ color: 'text.secondary', ml: 6.5, mt: -0.5 }}>
-                      You can also add this later from the order page, when the SWIFT copy arrives.
+                      {advanceRequired
+                        ? 'Mandatory because an advance amount is entered. Accounts approves the advance from this payment and its SWIFT copy.'
+                        : 'No advance amount is entered above. Switch on only if the customer has paid an advance.'}
                     </Typography>
-                    <Collapse in={recordAdvance} unmountOnExit>
+                    <Collapse in={advanceOn} unmountOnExit>
                       <Grid container spacing={2} sx={{ mt: 1 }}>
                         <Grid size={{ xs: 12, sm: 6 }}>
                           <NumberField
                             label={`Amount received (${symbol})`}
                             required
                             value={adv.amount}
+                            placeholder={advanceRequired ? String(totals.advance) : undefined}
                             onChange={(e) => setAdv({ ...adv, amount: e.target.value })}
                             error={!!errors.amount}
-                            helperText={errors.amount ?? (totals.advance > 0 ? `Advance payable: ${money(totals.advance)}. Enter what was actually received.` : 'Enter what was actually received.')}
+                            helperText={errors.amount ?? (totals.advance > 0 ? `Advance payable: ${money(totals.advance)}. If left empty, this amount is used. Enter what was actually received.` : 'Enter what was actually received.')}
                           />
                         </Grid>
                         <Grid size={{ xs: 12, sm: 6 }}>

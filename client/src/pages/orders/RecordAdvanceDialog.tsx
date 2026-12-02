@@ -25,7 +25,8 @@ export default function RecordAdvanceDialog({ detail, type = 'ADVANCE', onClose 
   const [uploading, setUploading] = useState(false);
   const [fileError, setFileError] = useState(false);
   // The advance needs its payment proof (SWIFT copy): Accounts cannot approve without it.
-  const proofRequired = type === 'ADVANCE' && !detail.documents.some((d) => d.category === 'ADVANCE_VOUCHER');
+  // An older file on the order (e.g. the proof of a rejected payment) does not count for this payment.
+  const proofRequired = type === 'ADVANCE';
   const record = useRecordPayment(order.id);
   const refresh = useRefresh(order.id);
   const toast = useToast();

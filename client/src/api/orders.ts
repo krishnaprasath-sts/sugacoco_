@@ -114,6 +114,8 @@ export type OrderDetail = {
     closureRemarks?: string | null;
     paymentTerms?: string | null;
     incoterm: string | null;
+    /** Sea freight is included in this order's incoterm (saved with the order): the shipping charge is required. */
+    freightIncluded: boolean;
     manufacturingUnit: string | null;
     destinationCountry: string | null;
     destinationPort: string | null;
@@ -167,6 +169,10 @@ export type OrderDetail = {
   checks: OrderCheck[];
   /** Files Sales still has to attach before Accounts can approve the advance (names). */
   missingAtAdvance: string[];
+  /** An advance is payable and Sales has not recorded the payment yet, so Accounts has nothing to approve. */
+  advanceWaitingForSales: boolean;
+  /** The team that must act next when it is not the owner of the status (worked out by the server); null = the status owner. */
+  nextTeam: Department | null;
   credits: { id: number; amount: string; currency: string; status: 'PENDING' | 'VERIFIED' | 'REJECTED'; remarks: string | null; createdAt: string }[];
   cancellation: { reason: string; statusBefore: OrderStatus; cancelledAt: string; cancelledByName: string } | null;
   closureChecklist: { key: string; label: string; ok: boolean }[] | null;

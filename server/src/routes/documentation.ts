@@ -8,7 +8,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
-import { withTransaction } from '../db/pool.js';
+import { pool, withTransaction } from '../db/pool.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error.js';
 import { parse } from '../middleware/validate.js';
@@ -91,6 +91,18 @@ async function allContainersGatedIn(conn: PoolConnection, orderId: number) {
   return Number(r.n) > 0 && Number(r.n) === Number(r.gated);
 }
 
+/**
+ * The order a container / release / checklist line belongs to, read OUTSIDE the transaction.
+ * Inside it the order is locked first and the row read afterwards: a plain read before the lock would fix the
+ * transaction's view of the data, and the checks after the lock would then miss changes committed meanwhile
+ * (e.g. two people un-releasing the last two BL records at the same moment).
+ */
+async function orderOf(table: 'container_bookings' | 'bill_releases' | 'order_document_checklist', id: number, notFound: string) {
+  const [[row]] = await pool.query<RowDataPacket[]>(`SELECT order_id AS orderId FROM ${table} WHERE id = ?`, [id]);
+  if (!row) throw new HttpError(404, notFound);
+  return row.orderId as number;
+}
+
 async function lockEditable(conn: PoolConnection, orderId: number) {
   const { status } = await lockOrder(conn, orderId);
   if (!DOCS_EDITABLE.includes(status)) throw new HttpError(409, 'Containers can be booked once the advance payment is approved, until the order is completed');
@@ -135,13 +147,14 @@ documentationRouter.patch('/containers/:cid', async (req, res) => {
   const cid = parse(idParam, req.params.cid);
   const parsed = parse(containerSchema, req.body);
   const sent = new Set(Object.keys(req.body ?? {}));
+  const orderId = await orderOf('container_bookings', cid, 'Container not found');
   await withTransaction(async (conn) => {
+    const status = await lockEditable(conn, orderId);
     const [[existing]] = await conn.query<RowDataPacket[]>(
-      `SELECT order_id AS orderId, ${Object.entries(COLS).map(([k, c]) => `${c} AS ${k}`).join(', ')} FROM container_bookings WHERE id = ?`,
-      [cid],
+      `SELECT order_id AS orderId, ${Object.entries(COLS).map(([k, c]) => `${c} AS ${k}`).join(', ')} FROM container_bookings WHERE id = ? AND order_id = ?`,
+      [cid, orderId],
     );
     if (!existing) throw new HttpError(404, 'Container not found');
-    const status = await lockEditable(conn, existing.orderId);
     const keys = Object.keys(COLS) as (keyof ContainerInput)[];
     // Fields not sent keep their saved value (a partial update never blanks other columns).
     const body = Object.fromEntries(keys.map((k) => [k, sent.has(k) ? parsed[k] : existing[k]])) as ContainerInput;
@@ -166,10 +179,11 @@ documentationRouter.patch('/containers/:cid', async (req, res) => {
 
 documentationRouter.delete('/containers/:cid', async (req, res) => {
   const cid = parse(idParam, req.params.cid);
+  const orderId = await orderOf('container_bookings', cid, 'Container not found');
   await withTransaction(async (conn) => {
-    const [[c]] = await conn.query<RowDataPacket[]>('SELECT order_id, container_no, gate_in_date FROM container_bookings WHERE id = ?', [cid]);
+    const status = await lockEditable(conn, orderId);
+    const [[c]] = await conn.query<RowDataPacket[]>('SELECT order_id, container_no, gate_in_date FROM container_bookings WHERE id = ? AND order_id = ?', [cid, orderId]);
     if (!c) throw new HttpError(404, 'Container not found');
-    const status = await lockEditable(conn, c.order_id);
     if (!BOOKING_STAGES.includes(status)) throw new HttpError(409, 'Containers can be removed only before the balance payment is recorded');
     if (c.gate_in_date) throw new HttpError(409, 'A container that has gated in cannot be removed');
     const gatedBefore = await allContainersGatedIn(conn, c.order_id);
@@ -208,18 +222,22 @@ documentationRouter.post('/orders/:id/checklist', async (req, res) => {
   res.status(201).json({ ok: true });
 });
 
-async function lockChecklistItem(conn: PoolConnection, id: number) {
-  const [[item]] = await conn.query<RowDataPacket[]>('SELECT order_id AS orderId, label, is_done AS isDone FROM order_document_checklist WHERE id = ?', [id]);
+async function lockChecklistItem(conn: PoolConnection, id: number, orderId: number) {
+  assertEditable((await lockOrder(conn, orderId)).status);
+  const [[item]] = await conn.query<RowDataPacket[]>(
+    'SELECT order_id AS orderId, label, is_done AS isDone FROM order_document_checklist WHERE id = ? AND order_id = ?',
+    [id, orderId],
+  );
   if (!item) throw new HttpError(404, 'Checklist line not found');
-  assertEditable((await lockOrder(conn, item.orderId)).status);
   return item;
 }
 
 documentationRouter.patch('/checklist/:kid', async (req, res) => {
   const kid = parse(idParam, req.params.kid);
   const { isDone } = parse(z.object({ isDone: z.boolean() }), req.body);
+  const orderId = await orderOf('order_document_checklist', kid, 'Checklist line not found');
   await withTransaction(async (conn) => {
-    const item = await lockChecklistItem(conn, kid);
+    const item = await lockChecklistItem(conn, kid, orderId);
     if ((item.isDone === 1) === isDone) return;
     await conn.query('UPDATE order_document_checklist SET is_done = ?, done_by = ?, done_at = ? WHERE id = ?', [
       isDone ? 1 : 0, isDone ? req.user!.id : null, isDone ? new Date() : null, kid,
@@ -231,8 +249,9 @@ documentationRouter.patch('/checklist/:kid', async (req, res) => {
 
 documentationRouter.delete('/checklist/:kid', async (req, res) => {
   const kid = parse(idParam, req.params.kid);
+  const orderId = await orderOf('order_document_checklist', kid, 'Checklist line not found');
   await withTransaction(async (conn) => {
-    const item = await lockChecklistItem(conn, kid);
+    const item = await lockChecklistItem(conn, kid, orderId);
     await conn.query('DELETE FROM order_document_checklist WHERE id = ?', [kid]);
     await audit(req, { action: 'CHECKLIST_ITEM_REMOVED', entityType: 'checklist', entityId: kid, orderId: item.orderId, changes: { label: item.label } }, conn);
   });
@@ -283,15 +302,16 @@ documentationRouter.patch('/bill-releases/:bid', async (req, res) => {
   const bid = parse(idParam, req.params.bid);
   const body = parse(releaseSchema, req.body);
   checkRelease(body);
+  const orderId = await orderOf('bill_releases', bid, 'Release record not found');
   await withTransaction(async (conn) => {
+    const status = await lockForRelease(conn, orderId);
     const [[b]] = await conn.query<RowDataPacket[]>(
       `SELECT order_id AS orderId, document_type AS documentType, bl_type AS blType, document_reference AS documentReference, document_id AS documentId,
-              release_status AS releaseStatus, release_date AS releaseDate, remarks FROM bill_releases WHERE id = ?`,
-      [bid],
+              release_status AS releaseStatus, release_date AS releaseDate, remarks FROM bill_releases WHERE id = ? AND order_id = ?`,
+      [bid, orderId],
     );
     if (!b) throw new HttpError(404, 'Release record not found');
     if (body.blType) body.blType = (await resolveOptions('BL_TYPE', [body.blType], 'blType', b.blType ? [b.blType] : []))[0];
-    const status = await lockForRelease(conn, b.orderId);
     await assertDocument(conn, b.orderId, body.documentId);
     await conn.query(
       `UPDATE bill_releases SET document_type = ?, bl_type = ?, document_reference = ?, document_id = ?, release_status = ?, release_date = ?, remarks = ?

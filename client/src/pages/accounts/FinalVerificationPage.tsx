@@ -46,7 +46,7 @@ export default function FinalVerificationPage() {
 }
 
 function Section(props: { title: string; hint: string; rows: FinalRow[]; pageKey: string; action: string; empty: string }) {
-  const paged = usePaged(props.rows, undefined, props.pageKey);
+  const paged = usePaged(props.rows, undefined, null, props.pageKey);
   return (
     <Box sx={{ mb: 4 }}>
       <Typography variant="h6" component="h2">

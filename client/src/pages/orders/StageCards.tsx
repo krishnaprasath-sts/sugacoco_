@@ -546,7 +546,8 @@ export function BillReleaseCard({ detail }: { detail: OrderDetail }) {
               {b.blType && <Chip size="small" variant="outlined" label={b.blType} />}
               {b.documentReference && <Typography variant="body2" sx={{ color: 'text.secondary' }}>Ref {b.documentReference}</Typography>}
               <Chip size="small" variant="outlined" color={b.releaseStatus === 'RELEASED' ? 'success' : 'warning'} label={b.releaseStatus === 'RELEASED' ? `Released ${formatDate(b.releaseDate)}` : 'Pending'} />
-              {b.documentId && (
+              {/* Only when this user was given the file (shipping documents are hidden from people who do not see prices). */}
+              {b.documentId && detail.documents.some((d) => d.id === b.documentId) && (
                 <Button size="small" component="a" href={apiUrl(`/documents/${b.documentId}/download?inline=1`)} target="_blank" rel="noopener" sx={{ minHeight: 30 }}>
                   View file
                 </Button>

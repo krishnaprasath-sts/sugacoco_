@@ -116,7 +116,8 @@ WHERE o.status NOT IN ('CLOSED', 'CANCELLED');
 INSERT INTO order_status_history (order_id, from_status, to_status, remarks, changed_by, changed_at)
 SELECT o.id, 'AWAITING_FINAL_VERIFICATION', 'AWAITING_DELIVERY',
        'Process updated: the order now stays open until documents are couriered and the shipment is delivered',
-       (SELECT h.changed_by FROM order_status_history h WHERE h.order_id = o.id ORDER BY h.id DESC LIMIT 1),
+       COALESCE((SELECT h.changed_by FROM order_status_history h WHERE h.order_id = o.id ORDER BY h.id DESC LIMIT 1),
+                o.updated_by, o.created_by),
        UTC_TIMESTAMP()
 FROM orders o WHERE o.status = 'AWAITING_FINAL_VERIFICATION';
 UPDATE orders SET status = 'AWAITING_DELIVERY', status_changed_at = UTC_TIMESTAMP() WHERE status = 'AWAITING_FINAL_VERIFICATION';

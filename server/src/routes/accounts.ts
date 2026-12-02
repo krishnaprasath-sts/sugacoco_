@@ -13,7 +13,7 @@ import { amount } from '../lib/validation.js';
 import { availableCredit } from '../services/credit.js';
 import { RECEIVED } from '../services/received.js';
 import { checkDone, CHECKS, DELIVERY_CHECKS } from '../services/checks.js';
-import { missingAtAdvance } from './payments.js';
+import { missingAtAdvance } from '../services/orders.js';
 
 export const accountsRouter = Router();
 accountsRouter.use(requireAuth);
@@ -23,10 +23,9 @@ const text = (max: number) => z.string().trim().max(max).optional().nullable().t
 
 /** What must be true before an order can be completed. Shared with the order detail checklist. */
 export async function closureChecklist(orderId: number) {
-  const [[o]] = await pool.query<RowDataPacket[]>('SELECT advance_amount, balance_amount FROM orders WHERE id = ?', [orderId]);
   const [[p]] = await pool.query<RowDataPacket[]>(
-    `SELECT SUM(payment_type = 'ADVANCE' AND status = 'APPROVED') AS adv,
-            SUM(payment_type = 'BALANCE' AND status = 'APPROVED') AS bal,
+    `SELECT SUM(payment_type = 'ADVANCE' AND status = 'PENDING') AS advPending,
+            SUM(payment_type = 'BALANCE' AND status = 'PENDING') AS balPending,
             SUM(status = 'PENDING') AS pending
      FROM payments WHERE order_id = ?`,
     [orderId],
@@ -40,9 +39,12 @@ export async function closureChecklist(orderId: number) {
   const [doneRows] = await pool.query<RowDataPacket[]>('SELECT check_key FROM order_checks WHERE order_id = ? AND done = 1', [orderId]);
   const done = new Set(doneRows.map((r) => String(r.check_key)));
   return [
-    { key: 'advance', label: 'Advance payment verified', ok: Number(o.advance_amount) === 0 || Number(p.adv) > 0 },
+    // An order reaches this list only after each payment stage was passed (approved, or confirmed that nothing
+    // was payable). These two lines do NOT depend on the amounts payable, which Accounts can change at any time:
+    // raising an amount later shows as outstanding in reports, it must not leave the order impossible to complete.
+    { key: 'advance', label: 'Advance payment settled', ok: !Number(p.advPending) },
     { key: 'gateIn', label: 'All containers loaded and gated in', ok: c.total > 0 && Number(c.gated) === c.total },
-    { key: 'balance', label: 'Balance payment verified', ok: Number(o.balance_amount) === 0 || Number(p.bal) > 0 },
+    { key: 'balance', label: 'Balance payment settled', ok: !Number(p.balPending) },
     { key: 'noPending', label: 'No payments waiting for verification', ok: !Number(p.pending) },
     { key: 'credit', label: 'No credit use waiting for verification', ok: !cr.n },
     { key: 'released', label: 'Bill of Lading released', ok: b.n > 0 },
@@ -242,19 +244,27 @@ accountsRouter.post('/orders/:id/confirm-no-payment', requirePermission('payment
     const { status } = await lockOrder(conn, id);
     const [[o]] = await conn.query<RowDataPacket[]>('SELECT advance_amount, balance_amount FROM orders WHERE id = ?', [id]);
     if (type === 'ADVANCE') {
-      if (status !== 'AWAITING_ADVANCE_VERIFICATION' || Number(o.advance_amount) !== 0) {
+      // Also after a rejection, when the advance was since set to 0: otherwise Sales would have to record a dummy payment.
+      if (!['AWAITING_ADVANCE_VERIFICATION', 'ADVANCE_REJECTED'].includes(status) || Number(o.advance_amount) !== 0) {
         throw new HttpError(409, 'Only an order with no advance due can skip advance verification');
       }
+      // A payment that is waiting must be approved or rejected. Skipping past it would leave it pending for ever
+      // and the order could never be completed.
+      const [[waiting]] = await conn.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM payments WHERE order_id = ? AND payment_type = 'ADVANCE' AND status = 'PENDING'`,
+        [id],
+      );
+      if (waiting.n > 0) throw new HttpError(409, 'An advance payment is recorded on this order. Approve or reject it instead.');
       const [[pending]] = await conn.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS n FROM customer_credits WHERE applied_order_id = ? AND entry_type = 'APPLIED' AND status = 'PENDING'`,
         [id],
       );
       if (pending.n > 0) throw new HttpError(409, 'Verify or reject the customer credit use on this order first');
-      const missing = await missingAtAdvance(conn, id, false);
+      const missing = await missingAtAdvance(conn, id);
       if (missing.length) throw new HttpError(409, `Sales must attach these first: ${missing.join(', ')}.`);
       await changeStatus(conn, req, id, 'AWAITING_QC', 'No advance due. Confirmed by Accounts');
     } else {
-      if (status !== 'DOCUMENTATION_IN_PROGRESS' || Number(o.balance_amount) !== 0) {
+      if (!['DOCUMENTATION_IN_PROGRESS', 'BALANCE_REJECTED'].includes(status) || Number(o.balance_amount) !== 0) {
         throw new HttpError(409, 'Only an order with no balance due can skip balance verification');
       }
       const [[c]] = await conn.query<RowDataPacket[]>(

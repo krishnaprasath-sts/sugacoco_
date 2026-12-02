@@ -30,7 +30,7 @@ import CheckCircle from '@mui/icons-material/CheckCircle';
 import DeleteOutlined from '@mui/icons-material/DeleteOutlined';
 import EditOutlined from '@mui/icons-material/EditOutlined';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
-import { useOptions, useSaveAmounts, useSaveReview, useSetCheck, useShippingIncoterms, type OrderCheck, type OrderDetail } from '../../api/orders';
+import { useOptions, useSaveAmounts, useSaveReview, useSetCheck, type OrderCheck, type OrderDetail } from '../../api/orders';
 import { useChecklist } from '../../api/stages';
 import { DEPARTMENT_LABEL } from '../../auth/roles';
 import { fieldErrors, formError } from '../../lib/formErrors';
@@ -203,7 +203,7 @@ export function DocumentChecklistCard({ detail }: { detail: OrderDetail }) {
   const canEdit = permissions.canEditChecklist;
   // Other teams see the list once Documentation has started ticking it.
   if (!canEdit && !list.some((i) => i.isDone)) return null;
-  const onError = (e: unknown) => toast(formError(e) ?? 'Could not save', 'error');
+  const onError = (e: unknown) => toast(fieldErrors(e).label ?? formError(e) ?? 'Could not save', 'error');
   const done = list.filter((i) => i.isDone).length;
   const suggestions = standard.filter((s) => !list.some((i) => i.label.toLowerCase() === s.toLowerCase()));
 
@@ -357,7 +357,8 @@ export function EditAmountsButton({ detail }: { detail: OrderDetail }) {
   const save = useSaveAmounts(order.id);
   const toast = useToast();
   const errors = fieldErrors(save.error);
-  const freightIncluded = useShippingIncoterms().includes(order.incoterm ?? '');
+  // Saved with the order, so it still holds after the incoterm is renamed or removed from the list.
+  const freightIncluded = order.freightIncluded;
   if (!permissions.canEditAmounts) return null;
   const symbol = currencySymbol(order.currency);
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
@@ -391,6 +392,7 @@ export function EditAmountsButton({ detail }: { detail: OrderDetail }) {
         <DialogContent>
           <Typography sx={{ color: 'text.secondary', mb: 2 }}>
             Enter what the customer actually has to pay. The amounts do not have to add up to the order total. The change is recorded in the audit log.
+            Raising an amount after its payment is approved shows as outstanding in reports.
           </Typography>
           {formError(save.error) && (
             <Alert severity="error" sx={{ mb: 2 }}>

@@ -136,6 +136,11 @@ check((await sales.upload(orderId, 'PI')).status === 201 && (await sales.upload(
 check((await sales.upload(orderId, 'ADVANCE_VOUCHER', advId)).status === 201, 'sales attaches the SWIFT copy');
 r = await accounts('POST', `/payments/${advId}/verify`, { decision: 'APPROVED', amountReceived: 5950 });
 check(r.status === 200 && (await status(orderId)) === 'AWAITING_QC', 'accounts approves advance with the amount actually received → QC');
+const piFile = (await sales('GET', `/orders/${orderId}`)).data.documents.find((d) => d.category === 'PI');
+r = await sales('DELETE', `/documents/${piFile.id}`);
+check(r.status === 409, 'the only PI cannot be removed once the order is in production');
+r = await sales('PATCH', `/orders/${orderId}/amounts`, { advanceAmount: 1, balanceAmount: 1, shippingCharge: 0 });
+check(r.status === 403, 'after the advance is approved only Accounts changes the amounts payable');
 
 // ── Containers can be booked while production is going on, but gate-in waits for packaging
 r = await docs('POST', `/documentation/orders/${orderId}/containers`, { bookingNo: 'BK-1', gateInDate: '2030-01-20', loadingDate: '2030-01-19' });
@@ -278,6 +283,10 @@ r = await sales('POST', `/orders/${orderId}/tracking-link/regenerate`);
 const token2 = r.data.link.url.split('/track/')[1];
 check((await fetch(`${BASE}/public/track/${token}`)).status === 404 && (await fetch(`${BASE}/public/track/${token2}`)).ok, 'regenerate revokes the old link');
 
+// ── Raising an amount after its payment is settled shows as outstanding; it must not block completion
+r = await accounts('PATCH', `/orders/${orderId}/amounts`, { advanceAmount: 6000, balanceAmount: 14000, shippingCharge: 0, remarks: 'Extra charge' });
+check(r.status === 200 && r.data.closureChecklist.every((c) => c.ok), 'raising the balance after it was approved does not re-open the completion list');
+
 // ── Completion, then the review
 r = await accounts('POST', `/accounts/orders/${orderId}/close`, { remarks: 'All good' });
 check(r.status === 200 && (await status(orderId)) === 'CLOSED', 'accounts completes the order');
@@ -325,6 +334,41 @@ await sales.upload(order3, 'QUOTATION');
 r = await accounts('POST', `/accounts/orders/${order3}/confirm-no-payment`, { type: 'ADVANCE' });
 check(r.status === 200 && (await status(order3)) === 'AWAITING_QC', 'zero-advance order moves to QC');
 
+// ── A recorded advance must be approved or rejected, never skipped as "no advance due"
+r = await sales('POST', '/orders', { ...orderBody(`E2E-ADVPAY-${stamp}`), advanceAmount: null, advancePayment: { amount: 500, bankReference: 'E2E-EARLY' } });
+const order4 = r.data.id;
+const pay4 = r.data.advancePaymentId;
+await sales.upload(order4, 'PI');
+await sales.upload(order4, 'QUOTATION');
+r = await accounts('GET', `/orders/${order4}`);
+check(r.data.permissions.verifyPaymentId === pay4 && r.data.permissions.confirmNoPaymentType === null, 'recorded advance on a zero-advance order: Accounts gets "verify", not "no advance due"');
+r = await accounts('POST', `/accounts/orders/${order4}/confirm-no-payment`, { type: 'ADVANCE' });
+check(r.status === 409 && (await status(order4)) === 'AWAITING_ADVANCE_VERIFICATION', 'a waiting advance payment cannot be skipped');
+
+// ── Rejected advance: the proof of the rejected payment does not count for the next one
+await sales.upload(order4, 'ADVANCE_VOUCHER', pay4);
+r = await accounts('POST', `/payments/${pay4}/verify`, { decision: 'REJECTED', remarks: 'Wrong account' });
+check(r.status === 200 && (await status(order4)) === 'ADVANCE_REJECTED', 'advance rejected');
+r = await sales('POST', `/orders/${order4}/payments`, { paymentType: 'ADVANCE', amount: 500, bankReference: 'E2E-RETRY' });
+const pay4b = r.data.paymentId;
+check(r.status === 201 && (await accounts('GET', `/orders/${order4}`)).data.missingAtAdvance.join() === 'SWIFT copy', 're-submitted advance needs its own SWIFT copy');
+r = await accounts('POST', `/payments/${pay4b}/verify`, { decision: 'APPROVED', amountReceived: 500 });
+check(r.status === 409, 'the rejected payment\'s SWIFT copy does not let the new payment through');
+await sales.upload(order4, 'ADVANCE_VOUCHER', pay4b);
+r = await accounts('POST', `/payments/${pay4b}/verify`, { decision: 'APPROVED', amountReceived: 500 });
+check(r.status === 200 && (await status(order4)) === 'AWAITING_QC', 'new SWIFT copy attached → advance approved');
+
+// ── Rejected advance, then the advance is dropped: Accounts confirms, no dummy payment needed
+r = await sales('POST', '/orders', { ...orderBody(`E2E-DROP-${stamp}`), advanceAmount: 1000, advancePayment: { amount: 1000 } });
+const order5 = r.data.id;
+await sales.upload(order5, 'PI');
+await sales.upload(order5, 'QUOTATION');
+await accounts('POST', `/payments/${r.data.advancePaymentId}/verify`, { decision: 'REJECTED', remarks: 'Customer cancelled the transfer' });
+r = await accounts('PATCH', `/orders/${order5}/amounts`, { advanceAmount: 0, balanceAmount: 20000, shippingCharge: 0, remarks: 'No advance after all' });
+check(r.status === 200 && r.data.permissions.confirmNoPaymentType === 'ADVANCE' && r.data.nextTeam === 'ACCOUNTS', 'advance set to 0 after a rejection: order waits on Accounts to confirm');
+r = await accounts('POST', `/accounts/orders/${order5}/confirm-no-payment`, { type: 'ADVANCE' });
+check(r.status === 200 && (await status(order5)) === 'AWAITING_QC', 'rejected order with no advance left moves to QC');
+
 // ── Dropdown lists (MD/Admin)
 r = await sales('GET', '/options');
 check(r.status === 200 && r.data.lists.INCOTERM.join() === 'FOB,CIF,DDP,DAP' && r.data.lists.MANUFACTURING_UNIT.length === 4, 'everyone reads the dropdown lists');
@@ -338,12 +382,18 @@ check(r.status === 201, 'new incoterm needs no shipping charge until admin says 
 r = await admin('PATCH', `/options/${optionId}`, { needsShipping: true });
 r = await sales('POST', '/orders', { ...orderBody(`E2E-NEWTERM2-${stamp}`), incoterm: `E2E${stamp}` });
 check(r.status === 400 && r.data.details.fields.shippingCharge, 'admin marks an incoterm as freight included → shipping charge required');
+r = await sales('POST', '/orders', { ...orderBody(`E2E-NEWTERM3-${stamp}`), incoterm: `E2E${stamp}`, shippingCharge: 300 });
+const freightOrder = r.data.id;
 r = await admin('POST', '/options', { listKey: 'INCOTERM', label: `e2e${stamp}` });
 check(r.status === 409, 'duplicate option refused');
 r = await admin('PATCH', `/options/${optionId}`, { isActive: false });
 check(r.status === 200 && !(await sales('GET', '/options')).data.lists.INCOTERM.includes(`E2E${stamp}`), 'hidden option leaves the forms');
 r = await admin('DELETE', `/options/${optionId}`);
 check(r.status === 200, 'admin deletes an option');
+r = await accounts('PATCH', `/orders/${freightOrder}/amounts`, { advanceAmount: 6000, balanceAmount: 14300, shippingCharge: 0 });
+check(r.status === 400 && r.data.details.fields.shippingCharge, 'deleting the incoterm from the list does not switch the shipping rule off for its orders');
+r = await sales('PATCH', `/orders/${freightOrder}`, { ...orderBody(`E2E-NEWTERM3-${stamp}`), incoterm: `E2E${stamp}`, shippingCharge: null });
+check(r.status === 400 && r.data.details.fields.shippingCharge, 'editing that order still needs the shipping charge');
 
 // ── Price-free order sheet for QC; PI stays with people who see prices
 r = await qc('GET', `/orders/${orderId}/pdf/order-sheet`);

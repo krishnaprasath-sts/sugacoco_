@@ -296,7 +296,7 @@ reportsRouter.get('/sales', requirePermission('reports.view'), async (req, res) 
       ],
       rows,
       // Plain "minus": the PDF's built-in font has no minus sign.
-      footer: ['Outstanding = order value minus customer credit used minus received. Customers are counted per sales person, so they are not added up.'],
+      footer: ['Outstanding = amount payable (advance + balance) minus received. Customers are counted per sales person, so they are not added up.'],
     });
   }
   const totals = totalsByCurrency(data).map((t) => ({

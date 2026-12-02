@@ -115,6 +115,28 @@ export async function getChecks(db: Pool | PoolConnection, orderId: number, stat
 export const checkDone = (key: CheckKey) =>
   `EXISTS (SELECT 1 FROM order_checks k WHERE k.order_id = o.id AND k.check_key = '${key}' AND k.done = 1)`;
 
+/**
+ * SQL: the team that must act next on order `o` when it is not simply the owner of its status. NULL = the status owner.
+ * Same rules as the order page (services/orders.ts):
+ *  - advance payable but no payment recorded yet → Sales (Accounts has nothing to approve);
+ *  - every container gated in → Sales records the balance (Accounts, if none is payable);
+ *  - after the BL release → Documentation (courier, email), then Accounts (courier), then Sales (documents received, delivery).
+ */
+export const NEXT_TEAM_SQL = `CASE
+  WHEN o.status = 'AWAITING_ADVANCE_VERIFICATION' AND o.advance_amount > 0
+       AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.payment_type = 'ADVANCE' AND p.status = 'PENDING') THEN 'SALES'
+  WHEN o.status = 'ADVANCE_REJECTED' AND o.advance_amount = 0 THEN 'ACCOUNTS'
+  WHEN o.status = 'BALANCE_REJECTED' AND o.balance_amount = 0 THEN 'ACCOUNTS'
+  WHEN o.status = 'DOCUMENTATION_IN_PROGRESS'
+       AND EXISTS (SELECT 1 FROM container_bookings cb WHERE cb.order_id = o.id)
+       AND NOT EXISTS (SELECT 1 FROM container_bookings cb WHERE cb.order_id = o.id AND cb.gate_in_date IS NULL)
+       THEN IF(o.balance_amount = 0, 'ACCOUNTS', 'SALES')
+  WHEN o.status = 'AWAITING_DELIVERY' THEN
+       CASE WHEN NOT ${checkDone('DOCS_COURIERED')} OR NOT ${checkDone('DOCS_EMAILED')} THEN 'DOCUMENTATION'
+            WHEN NOT ${checkDone('COURIER_CONFIRMED')} THEN 'ACCOUNTS'
+            ELSE 'SALES' END
+  END`;
+
 /** Tick or un-tick one step. Runs in the caller's transaction. */
 export async function setCheck(
   conn: PoolConnection,
@@ -156,7 +178,7 @@ export async function setCheck(
   if (input.done && key === 'DOCS_COURIERED') {
     await notifyTeam(conn, user.id, orderId, {
       title: 'Documents couriered',
-      message: ['Confirm the courier', note].filter(Boolean).join(' · '),
+      message: ['Accounts: confirm the courier. Sales: confirm once the customer has the documents', note].filter(Boolean).join(' · '),
       permissions: ['payments.verify'],
       creator: true,
     });

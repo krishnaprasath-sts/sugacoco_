@@ -101,6 +101,17 @@ documentsRouter.delete('/documents/:id', async (req, res) => {
     if (doc.uploaded_by !== req.user!.id) throw new HttpError(403, 'Only the person who uploaded this file can remove it');
     const { status } = await lockOrder(conn, doc.order_id);
     assertEditable(status);
+    // PI and Quotation are mandatory once the order has gone to production: the last copy can be replaced, not removed.
+    if ((doc.category === 'PI' || doc.category === 'QUOTATION') && !['AWAITING_ADVANCE_VERIFICATION', 'ADVANCE_REJECTED'].includes(status)) {
+      const [[left]] = await conn.query<RowDataPacket[]>(
+        'SELECT COUNT(*) AS n FROM order_documents WHERE order_id = ? AND category = ? AND deleted_at IS NULL AND id <> ? FOR UPDATE',
+        [doc.order_id, doc.category, id],
+      );
+      if (!left.n) {
+        const name = doc.category === 'PI' ? 'PI' : 'Quotation';
+        throw new HttpError(409, `Upload the new ${name} first. The order must keep a ${name}, so the last one cannot be removed.`);
+      }
+    }
     await conn.query('UPDATE order_documents SET deleted_at = NOW(), deleted_by = ? WHERE id = ?', [req.user!.id, id]);
     await audit(req, {
       action: 'DOCUMENT_REMOVED', entityType: 'document', entityId: id, orderId: doc.order_id,

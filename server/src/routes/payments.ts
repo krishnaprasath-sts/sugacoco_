@@ -2,13 +2,13 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
-import type { PoolConnection } from 'mysql2/promise';
 import { pool, withTransaction } from '../db/pool.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error.js';
 import { parse } from '../middleware/validate.js';
 import { audit } from '../services/audit.js';
 import { changeStatus, lockOrder } from '../services/workflow.js';
+import { missingAtAdvance } from '../services/orders.js';
 import { toDecimal } from '../lib/money.js';
 import { amount, optionalDate } from '../lib/validation.js';
 import type { OrderStatus } from '../workflow/statuses.js';
@@ -26,18 +26,6 @@ const FLOW: Record<PaymentType, { waiting: OrderStatus; approved: OrderStatus; r
 
 const optionalText = (max: number) =>
   z.string().trim().max(max).optional().nullable().transform((v) => (v ? v : null));
-
-/** Files that must be attached before the advance is approved: PI and Quotation, and the SWIFT copy when a payment was recorded. */
-export async function missingAtAdvance(conn: PoolConnection, orderId: number, withVoucher: boolean) {
-  const [rows] = await conn.query<RowDataPacket[]>(
-    `SELECT DISTINCT category FROM order_documents WHERE order_id = ? AND deleted_at IS NULL AND category IN ('PI', 'QUOTATION', 'ADVANCE_VOUCHER')`,
-    [orderId],
-  );
-  const has = new Set(rows.map((r) => String(r.category)));
-  return [!has.has('PI') && 'PI', !has.has('QUOTATION') && 'Quotation', withVoucher && !has.has('ADVANCE_VOUCHER') && 'SWIFT copy'].filter(
-    (v): v is string => !!v,
-  );
-}
 
 const verifySchema = z.object({
   decision: z.enum(['APPROVED', 'REJECTED'], { error: 'Choose approve or reject' }),
@@ -73,7 +61,7 @@ paymentsRouter.post('/:id/verify', async (req, res) => {
     if (Object.keys(fields).length) throw new HttpError(400, 'Please check the highlighted fields', { fields });
     if (payment.payment_type === 'ADVANCE' && body.decision === 'APPROVED') {
       // PI, Quotation and the SWIFT copy must be on the order before it can go to production (S5, S7).
-      const missing = await missingAtAdvance(conn, payment.order_id, true);
+      const missing = await missingAtAdvance(conn, payment.order_id);
       if (missing.length) throw new HttpError(409, `Sales must attach these first: ${missing.join(', ')}.`);
       const [[pendingCredit]] = await conn.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS n FROM customer_credits WHERE applied_order_id = ? AND entry_type = 'APPLIED' AND status = 'PENDING'`,

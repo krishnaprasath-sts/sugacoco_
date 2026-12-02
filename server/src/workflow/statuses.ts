@@ -96,6 +96,7 @@ export const TRANSITIONS: Transition[] = [
   { from: ['AWAITING_ADVANCE_VERIFICATION'], to: 'AWAITING_QC', perm: 'payments.verify', action: 'Approve advance payment' },
   { from: ['AWAITING_ADVANCE_VERIFICATION'], to: 'ADVANCE_REJECTED', perm: 'payments.verify', action: 'Reject advance payment' },
   { from: ['ADVANCE_REJECTED'], to: 'AWAITING_ADVANCE_VERIFICATION', perm: 'payments.record', action: 'Re-submit advance payment' },
+  { from: ['ADVANCE_REJECTED'], to: 'AWAITING_QC', perm: 'payments.verify', action: 'Confirm no advance due (amount set to 0 after a rejection)' },
 
   // Stage 3: QC / production (QC moves freely between working states until Ready)
   { from: QC_WORKING, to: 'QC_IN_PROGRESS', perm: 'qc.work', action: 'Production in progress' },
@@ -118,6 +119,7 @@ export const TRANSITIONS: Transition[] = [
   { from: ['DOCUMENTATION_IN_PROGRESS'], to: 'AWAITING_DOCUMENT_RELEASE', perm: 'payments.verify', action: 'Confirm no balance due' },
   { from: ['AWAITING_BALANCE_VERIFICATION'], to: 'BALANCE_REJECTED', perm: 'payments.verify', action: 'Reject balance payment' },
   { from: ['BALANCE_REJECTED'], to: 'AWAITING_BALANCE_VERIFICATION', perm: 'payments.record', action: 'Re-submit balance payment' },
+  { from: ['BALANCE_REJECTED'], to: 'AWAITING_DOCUMENT_RELEASE', perm: 'payments.verify', action: 'Confirm no balance due (amount set to 0 after a rejection)' },
 
   // Stage 6: BL release. The order stays open afterwards.
   { from: ['AWAITING_DOCUMENT_RELEASE'], to: 'AWAITING_DELIVERY', perm: 'documentation.work', action: 'BL released' },

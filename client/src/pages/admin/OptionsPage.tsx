@@ -88,7 +88,7 @@ function ListCard({ list, options }: { list: ListDef; options: Option[] }) {
   const confirm = useConfirm();
   const [label, setLabel] = useState('');
   const [editing, setEditing] = useState<Option | null>(null);
-  const onError = (e: unknown) => toast(formError(e) ?? 'Could not save', 'error');
+  const onError = (e: unknown) => toast(fieldErrors(e).label ?? formError(e) ?? 'Could not save', 'error');
 
   function add(e: FormEvent) {
     e.preventDefault();
