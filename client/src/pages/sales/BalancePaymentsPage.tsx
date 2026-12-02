@@ -40,9 +40,9 @@ function Section({ title, hint, statuses, pageKey }: { title: string; hint: stri
 export default function BalancePaymentsPage() {
   return (
     <Stack>
-      <PageHeader overline="Payments" title="Balance Payments" subtitle="Record the balance after loading. Gate-in happens only after Accounts approves it." />
+      <PageHeader overline="Payments" title="Balance Payments" subtitle="Record the balance after gate-in. The Bill of Lading is released only after Accounts approves it." />
       <Section pageKey="rejectedPage" title="Balance rejected · needs your action" hint="Accounts rejected the balance. Open the order, check the reason, and record the payment again." statuses={['BALANCE_REJECTED']} />
-      <Section pageKey="loadingPage" title="Loading in progress" hint="Record the balance once Documentation has loaded every container. The order page shows when it is ready." statuses={['DOCUMENTATION_IN_PROGRESS']} />
+      <Section pageKey="loadingPage" title="Loading & gate-in" hint="Record the balance once every container has gated in. The order page shows when it is ready." statuses={['DOCUMENTATION_IN_PROGRESS']} />
       <Section pageKey="verifyPage" title="With Accounts" hint="Balance recorded, waiting for Accounts to verify." statuses={['AWAITING_BALANCE_VERIFICATION']} />
     </Stack>
   );

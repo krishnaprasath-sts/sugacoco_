@@ -39,7 +39,8 @@ const PRESETS: Record<string, { label: string; statuses: OrderStatus[] }> = {
   qc: { label: 'In QC / production', statuses: ['AWAITING_QC', 'QC_IN_PROGRESS', 'WAITING_FOR_MATERIALS', 'AWAITING_QUALITY_CHECK'] },
   packaging: { label: 'In packaging', statuses: ['AWAITING_PACKAGING', 'PACKAGING_IN_PROGRESS', 'PACKAGING_ON_HOLD', 'PACKAGING_ISSUE'] },
   docs: { label: 'Awaiting documentation', statuses: ['READY_FOR_DOCUMENTATION', 'DOCUMENTATION_IN_PROGRESS', 'AWAITING_DOCUMENT_RELEASE'] },
-  final: { label: 'Awaiting final verification', statuses: ['AWAITING_FINAL_VERIFICATION'] },
+  delivery: { label: 'Shipped · awaiting delivery', statuses: ['AWAITING_DELIVERY'] },
+  final: { label: 'Awaiting completion', statuses: ['AWAITING_FINAL_VERIFICATION'] },
   closed: { label: 'Completed', statuses: ['CLOSED'] },
   cancelled: { label: 'Cancelled', statuses: ['CANCELLED'] },
 };

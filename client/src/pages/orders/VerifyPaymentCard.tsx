@@ -36,6 +36,9 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
   const expected = isAdvance ? order.advanceAmount : order.balanceAmount;
   const voucherCategory = isAdvance ? 'ADVANCE_VOUCHER' : 'BALANCE_VOUCHER';
   const vouchers = documents.filter((d) => d.category === voucherCategory);
+  const orderFiles = documents.filter((d) => d.category === 'PI' || d.category === 'QUOTATION');
+  // PI, Quotation and the SWIFT copy must be on the order before the advance can be approved.
+  const missing = isAdvance ? detail.missingAtAdvance : [];
   const m = (v?: string | number | null) => formatMoney(v, order.currency);
 
   const [values, setValues] = useState({
@@ -83,12 +86,12 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
       <CardContent>
         <Typography variant="subtitle1">Verify {isAdvance ? 'advance' : 'balance'} payment</Typography>
         <Typography variant="body2" sx={{ color: 'text.secondary', mb: 2 }}>
-          Check the company bank statement. Don't rely on the voucher alone.
+          Check the company bank statement. Don't rely on the payment proof alone.
         </Typography>
 
         <Box sx={{ bgcolor: 'background.default', borderRadius: '14px', p: 1.5, mb: 2 }}>
           <Stack spacing={0.75}>
-            <Row label="Expected" value={m(expected)} />
+            <Row label="Payable" value={m(expected)} />
             <Row label="Reported by Sales" value={reportedDiffers ? `${m(payment.amount)} (differs)` : m(payment.amount)} warn={reportedDiffers} />
             {payment.paymentDate && <Row label="Customer paid on" value={formatDate(payment.paymentDate)} />}
             {payment.bankReference && <Row label="Customer reference" value={payment.bankReference} />}
@@ -101,13 +104,34 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
           )}
         </Box>
 
+        {orderFiles.length > 0 && (
+          <>
+            <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.5 }}>
+              PI and Quotation
+            </Typography>
+            <Stack spacing={0.5} sx={{ mb: 2 }}>
+              {orderFiles.map((v) => (
+                <Link key={v.id} href={apiUrl(`/documents/${v.id}/download?inline=1`)} target="_blank" rel="noopener" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
+                  <ReceiptOutlined fontSize="small" /> {v.category === 'PI' ? 'PI' : 'Quotation'}: {v.originalName}
+                </Link>
+              ))}
+            </Stack>
+          </>
+        )}
         <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.5 }}>
-          Vouchers
+          {isAdvance ? 'SWIFT copy' : 'Payment proof'}
         </Typography>
-        {vouchers.length === 0 ? (
+        {missing.length > 0 && (
           <Alert severity="warning" sx={{ mb: 2 }}>
-            No voucher uploaded. You can still verify from the bank statement.
+            Sales must attach these before you can approve: {missing.join(', ')}.
           </Alert>
+        )}
+        {vouchers.length === 0 ? (
+          isAdvance ? null : (
+            <Alert severity="warning" sx={{ mb: 2 }}>
+              No payment proof uploaded. You can still verify from the bank statement.
+            </Alert>
+          )
         ) : (
           <Stack spacing={0.5} sx={{ mb: 2 }}>
             {vouchers.map((v) => (
@@ -135,7 +159,7 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
               helperText={
                 errors.amountReceived ??
                 (differs
-                  ? `Differs from the amount due (${m(due)}) by ${m(Math.abs(received - due))}. Add remarks to approve.`
+                  ? `Differs from the amount payable (${m(due)}) by ${m(Math.abs(received - due))}. Enter what was actually received.`
                   : 'Type the amount shown in the bank statement.')
               }
               slotProps={{ htmlInput: { inputMode: 'decimal' } }}
@@ -171,7 +195,7 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
           >
             Reject
           </Button>
-          <Button variant="contained" startIcon={<CheckCircleOutline />} onClick={() => setConfirm('APPROVED')} disabled={missingAmount || verify.isPending} sx={{ flex: 1, minHeight: 38 }}>
+          <Button variant="contained" startIcon={<CheckCircleOutline />} onClick={() => setConfirm('APPROVED')} disabled={missingAmount || missing.length > 0 || verify.isPending} sx={{ flex: 1, minHeight: 38 }}>
             Approve
           </Button>
         </Stack>
@@ -183,7 +207,7 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
           {confirm === 'APPROVED' ? (
             <Typography>
               Confirm that {Number.isNaN(received) ? 'the amount' : m(received)} is credited in the company bank account.
-              {isAdvance ? ' The order moves to QC / Production.' : ' The order moves to document release.'}
+              {isAdvance ? ' The order moves to QC / Production.' : ' Documentation can then release the Bill of Lading.'}
             </Typography>
           ) : (
             <Typography>

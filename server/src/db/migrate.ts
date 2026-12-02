@@ -31,6 +31,9 @@ async function main() {
   await admin.end();
 
   const conn = await mysql.createConnection({ ...base, database: env.db.name });
+  // The app keeps every time in UTC (db/pool.ts). Without this, NOW() / CURRENT_TIMESTAMP inside a migration
+  // would be written in the database server's local time.
+  await conn.query("SET time_zone = '+00:00'");
   await conn.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       name VARCHAR(255) PRIMARY KEY,

@@ -80,9 +80,9 @@ export const NAV_ITEMS: NavItem[] = [
   { section: S, perm: 'payments.record', path: '/sales/balance-payments', label: 'Balance Payments', icon: <PaymentsOutlined />, description: 'Record customer balance payment confirmations.', phase: 9 },
 
   { section: A, perm: 'payments.verify', path: '/accounts', label: 'Verification Queue', icon: <FactCheckOutlined />, description: 'Advance and balance payments waiting for verification.', phase: 5, also: ['/orders'] },
-  { section: A, perm: 'orders.close', path: '/accounts/final', label: 'Final Verification', icon: <TaskAltOutlined />, description: 'Completed orders waiting for final check and closure.', phase: 9 },
+  { section: A, perm: 'orders.close', path: '/accounts/final', label: 'Completion', icon: <TaskAltOutlined />, description: 'Confirm the courier of documents and complete delivered orders.', phase: 9 },
   { section: A, perm: 'credits.manage', path: '/accounts/credits', label: 'Refunds & Withheld', icon: <SavingsOutlined />, description: 'Refunds and amounts withheld for future orders.', phase: 9 },
-  { section: A, perm: 'orders.close', path: '/accounts/closed', label: 'Closed Orders', icon: <ArchiveOutlined />, description: 'Closed orders and financial history.', phase: 9 },
+  { section: A, perm: 'orders.close', path: '/accounts/closed', label: 'Completed Orders', icon: <ArchiveOutlined />, description: 'Completed orders and financial history.', phase: 9 },
 
   { section: Q, perm: 'qc.work', path: '/qc', label: 'Dashboard', icon: <DashboardOutlined />, description: 'Counts by stage and the next orders due.', phase: 6 },
   { section: Q, perm: 'qc.work', path: '/qc/queue', label: 'In QC / Production', icon: <PrecisionManufacturingOutlined />, description: 'Payment-confirmed orders: sourcing, timeline, quality check and images.', phase: 6, also: ['/orders'] },
@@ -91,8 +91,8 @@ export const NAV_ITEMS: NavItem[] = [
   { section: P, perm: 'packaging.work', path: '/packaging', label: 'Packaging Queue', icon: <Inventory2Outlined />, description: 'QC-ready orders: packaging status, packed quantity, issues and photos.', phase: 7, also: ['/orders'] },
   { section: P, perm: 'packaging.work', path: '/packaging/sent', label: 'Sent to Documentation', icon: <LocalShippingOutlined />, description: 'Orders you packed and handed to Documentation, and where they are now.', phase: 7 },
 
-  { section: D, perm: 'documentation.work', path: '/documentation', label: 'Documentation Queue', icon: <LocalShippingOutlined />, description: 'Ready orders: container booking, loading and gate-in.', phase: 8, also: ['/orders'] },
-  { section: D, perm: 'documentation.work', path: '/documentation/bill-release', label: 'Bill Release', icon: <DescriptionOutlined />, description: 'Record release of the loading bill and documents.', phase: 8 },
+  { section: D, perm: 'documentation.work', path: '/documentation', label: 'Documentation Queue', icon: <LocalShippingOutlined />, description: 'Container booking, loading, gate-in, then courier and email after the BL.', phase: 8, also: ['/orders'] },
+  { section: D, perm: 'documentation.work', path: '/documentation/bill-release', label: 'BL Release', icon: <DescriptionOutlined />, description: 'Release the Bill of Lading after the balance payment is approved.', phase: 8 },
 
   { section: M, perm: 'overview.view', path: '/admin', label: 'Overview', icon: <DashboardOutlined />, description: 'Orders by stage, payments and outstanding summary.', phase: 11 },
   { section: M, perm: 'orders.view_all', path: '/admin/orders', label: 'All Orders', icon: <ListAltOutlined />, description: 'Every order, read-only, with full history.', phase: 11, also: ['/orders'] },
@@ -101,6 +101,7 @@ export const NAV_ITEMS: NavItem[] = [
   { section: M, perm: 'overview.view', path: '/admin/cancellations', label: 'Cancellations', icon: <BlockOutlined />, description: 'Cancelled orders / PIs and reasons.', phase: 11 },
 
   { section: I, perm: 'products.manage', path: '/admin/products', label: 'Products', icon: <CategoryOutlined />, description: 'Products Sales can pick on orders.', phase: 2 },
+  { section: I, perm: 'products.manage', path: '/admin/options', label: 'Dropdown Lists', icon: <ListAltOutlined />, description: 'Incoterms, manufacturing units, packaging types, BL types and the document checklist.', phase: 2 },
 
   { section: R, menu: REPORTS_MENU, perm: 'reports.view', path: '/reports/sales', label: 'Sales-wise Report', icon: <BadgeOutlined />, description: 'Orders, value and collections per sales person.', phase: 12 },
   { section: R, menu: REPORTS_MENU, perm: 'reports.view', path: '/reports/products', label: 'Product-wise Report', icon: <CategoryOutlined />, description: 'Quantity and value sold per product.', phase: 12 },

@@ -12,6 +12,8 @@ import { CURRENCIES, moneyText, round2, toDecimal } from '../lib/money.js';
 import { amount } from '../lib/validation.js';
 import { availableCredit } from '../services/credit.js';
 import { RECEIVED } from '../services/received.js';
+import { checkDone, CHECKS, DELIVERY_CHECKS } from '../services/checks.js';
+import { missingAtAdvance } from '../services/orders.js';
 
 export const accountsRouter = Router();
 accountsRouter.use(requireAuth);
@@ -19,12 +21,11 @@ accountsRouter.use(requireAuth);
 const idParam = z.coerce.number().int().positive();
 const text = (max: number) => z.string().trim().max(max).optional().nullable().transform((v) => (v ? v : null));
 
-/** What must be true before an order can be closed. Shared with the order detail checklist. */
+/** What must be true before an order can be completed. Shared with the order detail checklist. */
 export async function closureChecklist(orderId: number) {
-  const [[o]] = await pool.query<RowDataPacket[]>('SELECT advance_amount, balance_amount FROM orders WHERE id = ?', [orderId]);
   const [[p]] = await pool.query<RowDataPacket[]>(
-    `SELECT SUM(payment_type = 'ADVANCE' AND status = 'APPROVED') AS adv,
-            SUM(payment_type = 'BALANCE' AND status = 'APPROVED') AS bal,
+    `SELECT SUM(payment_type = 'ADVANCE' AND status = 'PENDING') AS advPending,
+            SUM(payment_type = 'BALANCE' AND status = 'PENDING') AS balPending,
             SUM(status = 'PENDING') AS pending
      FROM payments WHERE order_id = ?`,
     [orderId],
@@ -35,13 +36,20 @@ export async function closureChecklist(orderId: number) {
   );
   const [[b]] = await pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM bill_releases WHERE order_id = ? AND release_status = 'RELEASED'`, [orderId]);
   const [[cr]] = await pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM customer_credits WHERE applied_order_id = ? AND status = 'PENDING'`, [orderId]);
+  const [doneRows] = await pool.query<RowDataPacket[]>('SELECT check_key FROM order_checks WHERE order_id = ? AND done = 1', [orderId]);
+  const done = new Set(doneRows.map((r) => String(r.check_key)));
   return [
-    { key: 'advance', label: 'Advance payment verified', ok: Number(o.advance_amount) === 0 || Number(p.adv) > 0 },
-    { key: 'balance', label: 'Balance payment verified', ok: Number(o.balance_amount) === 0 || Number(p.bal) > 0 },
-    { key: 'noPending', label: 'No payments waiting for verification', ok: !Number(p.pending) },
+    // An order reaches this list only after each payment stage was passed (approved, or confirmed that nothing
+    // was payable). These two lines do NOT depend on the amounts payable, which Accounts can change at any time:
+    // raising an amount later shows as outstanding in reports, it must not leave the order impossible to complete.
+    { key: 'advance', label: 'Advance payment settled', ok: !Number(p.advPending) },
     { key: 'gateIn', label: 'All containers loaded and gated in', ok: c.total > 0 && Number(c.gated) === c.total },
-    { key: 'released', label: 'Documents released to customer', ok: b.n > 0 },
+    { key: 'balance', label: 'Balance payment settled', ok: !Number(p.balPending) },
+    { key: 'noPending', label: 'No payments waiting for verification', ok: !Number(p.pending) },
     { key: 'credit', label: 'No credit use waiting for verification', ok: !cr.n },
+    { key: 'released', label: 'Bill of Lading released', ok: b.n > 0 },
+    // Courier, email, documents received and delivery: the order stays open until all of them are done.
+    ...CHECKS.filter((k) => DELIVERY_CHECKS.includes(k.key)).map((k) => ({ key: k.key, label: k.label, ok: done.has(k.key) })),
   ];
 }
 
@@ -53,7 +61,16 @@ accountsRouter.get('/final-queue', requirePermission('orders.close'), async (_re
      FROM orders o JOIN customers c ON c.id = o.customer_id
      WHERE o.status = 'AWAITING_FINAL_VERIFICATION' ORDER BY o.status_changed_at DESC, o.id DESC`,
   );
-  res.json({ orders: rows });
+  // Documents couriered by Documentation, waiting for Accounts to confirm the courier.
+  const [courier] = await pool.query<RowDataPacket[]>(
+    `SELECT o.id, o.order_no AS orderNo, o.pi_number AS piNumber, o.currency, o.total_value AS totalValue,
+            o.status, o.status_changed_at AS statusChangedAt, c.company_name AS customerName,
+            ${RECEIVED} AS received
+     FROM orders o JOIN customers c ON c.id = o.customer_id
+     WHERE o.status = 'AWAITING_DELIVERY' AND ${checkDone('DOCS_COURIERED')} AND NOT ${checkDone('COURIER_CONFIRMED')}
+     ORDER BY o.status_changed_at DESC, o.id DESC`,
+  );
+  res.json({ orders: rows, courier });
 });
 
 accountsRouter.get('/orders/:id/checklist', requirePermission('orders.close', 'overview.view'), async (req, res) => {
@@ -65,11 +82,13 @@ accountsRouter.post('/orders/:id/close', requirePermission('orders.close'), asyn
   const remarks = parse(text(2000), req.body?.remarks);
   await withTransaction(async (conn) => {
     const { status } = await lockOrder(conn, id);
-    if (status !== 'AWAITING_FINAL_VERIFICATION') throw new HttpError(409, 'This order is not waiting for final verification');
+    if (status !== 'AWAITING_FINAL_VERIFICATION') {
+      throw new HttpError(409, 'The order can be completed only after the customer has collected the shipment and every step is confirmed');
+    }
     const failed = (await closureChecklist(id)).filter((i) => !i.ok);
-    if (failed.length) throw new HttpError(409, `Cannot close yet: ${failed.map((f) => f.label.toLowerCase()).join('; ')}.`);
+    if (failed.length) throw new HttpError(409, `Cannot complete yet: ${failed.map((f) => f.label.toLowerCase()).join('; ')}.`);
     await conn.query('UPDATE orders SET closed_by = ?, closed_at = NOW(), closure_remarks = ? WHERE id = ?', [req.user!.id, remarks, id]);
-    await changeStatus(conn, req, id, 'CLOSED', 'Final verification done. Order closed');
+    await changeStatus(conn, req, id, 'CLOSED', 'Order completed and closed');
   });
   res.json({ ok: true });
 });
@@ -215,7 +234,7 @@ accountsRouter.post('/credits/:id/verify', requirePermission('credits.manage'), 
 });
 
 /**
- * Advance 0 (or balance 0 after credit) means there is no payment to verify.
+ * Advance 0 (or balance 0, e.g. after credit) means there is no payment to verify.
  * Accounts confirms it so the order isn't stuck waiting for a payment that will never come.
  */
 accountsRouter.post('/orders/:id/confirm-no-payment', requirePermission('payments.verify'), async (req, res) => {
@@ -225,24 +244,34 @@ accountsRouter.post('/orders/:id/confirm-no-payment', requirePermission('payment
     const { status } = await lockOrder(conn, id);
     const [[o]] = await conn.query<RowDataPacket[]>('SELECT advance_amount, balance_amount FROM orders WHERE id = ?', [id]);
     if (type === 'ADVANCE') {
-      if (status !== 'AWAITING_ADVANCE_VERIFICATION' || Number(o.advance_amount) !== 0) {
+      // Also after a rejection, when the advance was since set to 0: otherwise Sales would have to record a dummy payment.
+      if (!['AWAITING_ADVANCE_VERIFICATION', 'ADVANCE_REJECTED'].includes(status) || Number(o.advance_amount) !== 0) {
         throw new HttpError(409, 'Only an order with no advance due can skip advance verification');
       }
+      // A payment that is waiting must be approved or rejected. Skipping past it would leave it pending for ever
+      // and the order could never be completed.
+      const [[waiting]] = await conn.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM payments WHERE order_id = ? AND payment_type = 'ADVANCE' AND status = 'PENDING'`,
+        [id],
+      );
+      if (waiting.n > 0) throw new HttpError(409, 'An advance payment is recorded on this order. Approve or reject it instead.');
       const [[pending]] = await conn.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS n FROM customer_credits WHERE applied_order_id = ? AND entry_type = 'APPLIED' AND status = 'PENDING'`,
         [id],
       );
       if (pending.n > 0) throw new HttpError(409, 'Verify or reject the customer credit use on this order first');
+      const missing = await missingAtAdvance(conn, id);
+      if (missing.length) throw new HttpError(409, `Sales must attach these first: ${missing.join(', ')}.`);
       await changeStatus(conn, req, id, 'AWAITING_QC', 'No advance due. Confirmed by Accounts');
     } else {
-      if (status !== 'DOCUMENTATION_IN_PROGRESS' || Number(o.balance_amount) !== 0) {
+      if (!['DOCUMENTATION_IN_PROGRESS', 'BALANCE_REJECTED'].includes(status) || Number(o.balance_amount) !== 0) {
         throw new HttpError(409, 'Only an order with no balance due can skip balance verification');
       }
       const [[c]] = await conn.query<RowDataPacket[]>(
-        'SELECT COUNT(*) AS total, SUM(loading_date IS NOT NULL) AS loaded FROM container_bookings WHERE order_id = ?',
+        'SELECT COUNT(*) AS total, SUM(gate_in_date IS NOT NULL) AS gated FROM container_bookings WHERE order_id = ?',
         [id],
       );
-      if (!c.total || Number(c.loaded) < c.total) throw new HttpError(409, 'All containers must be loaded first');
+      if (!c.total || Number(c.gated) < c.total) throw new HttpError(409, 'All containers must be gated in first');
       await changeStatus(conn, req, id, 'AWAITING_DOCUMENT_RELEASE', 'No balance due. Confirmed by Accounts');
     }
     await audit(req, { action: 'NO_PAYMENT_CONFIRMED', entityType: 'order', entityId: id, orderId: id, changes: { type } }, conn);

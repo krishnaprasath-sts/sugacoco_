@@ -30,10 +30,12 @@ export async function changeStatus(
   orderId: number,
   to: OrderStatus,
   remarks?: string | null,
+  /** `auto`: a move the system makes after the caller has already checked the rules (e.g. the last delivery step was ticked). */
+  { auto = false }: { auto?: boolean } = {},
 ) {
   const order = await lockOrder(conn, orderId);
   assertEditable(order.status);
-  if (!canTransition(req.user!.permissions, order.status, to)) {
+  if (!auto && !canTransition(req.user!.permissions, order.status, to)) {
     throw new HttpError(409, 'This action is not allowed at the current stage of the order');
   }
   await conn.query('UPDATE orders SET status = ?, status_changed_at = NOW(), updated_by = ? WHERE id = ?', [

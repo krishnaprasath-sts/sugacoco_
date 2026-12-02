@@ -7,7 +7,7 @@ import { pool } from '../db/pool.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { parse } from '../middleware/validate.js';
 import { ORDER_STATUSES, STATUS_LABEL, type OrderStatus } from '../workflow/statuses.js';
-import { RECEIVED } from '../services/received.js';
+import { PAYABLE, RECEIVED } from '../services/received.js';
 import { AVAILABLE_SQL } from '../services/credit.js';
 import { withoutMoney } from '../services/orders.js';
 
@@ -55,7 +55,7 @@ reportsRouter.get('/orders', requirePermission('reports.view'), async (req, res)
   const data = (rows as Record<string, any>[]).map((r): Record<string, any> => ({
     ...r,
     statusLabel: STATUS_LABEL[r.status as OrderStatus],
-    outstanding: r.status === 'CANCELLED' ? '0.00' : (Number(r.totalValue) - Number(r.creditApplied) - Number(r.received)).toFixed(2),
+    outstanding: r.status === 'CANCELLED' ? '0.00' : (Number(r.advanceAmount) + Number(r.balanceAmount) - Number(r.received)).toFixed(2),
   }));
   if (q.format !== 'json') {
     // Subtitle: the filters used. Footer: totals per currency (cancelled orders excluded).
@@ -114,7 +114,7 @@ reportsRouter.get('/orders', requirePermission('reports.view'), async (req, res)
     `SELECT o.currency, COUNT(*) AS orders, SUM(o.status = 'CANCELLED') AS cancelled,
             SUM(IF(o.status = 'CANCELLED', 0, o.total_value)) AS totalValue,
             SUM(IF(o.status = 'CANCELLED', 0, ${RECEIVED})) AS received,
-            SUM(IF(o.status = 'CANCELLED', 0, o.total_value - o.credit_applied_amount - ${RECEIVED})) AS outstanding
+            SUM(IF(o.status = 'CANCELLED', 0, ${PAYABLE} - ${RECEIVED})) AS outstanding
      FROM orders o 
      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
      GROUP BY o.currency`,
@@ -137,7 +137,7 @@ reportsRouter.get('/customers', requirePermission('reports.view'), async (req, r
   const [rows] = await pool.query<RowDataPacket[]>(
     // Totals per customer are added up on the orders table first; names and credit are looked up per result row.
     `SELECT c.id AS customerId, c.company_name AS customerName, g.currency,
-            g.orders, g.closed, g.open, g.totalValue, g.creditUsed, g.received,
+            g.orders, g.closed, g.open, g.totalValue, g.creditUsed, g.payable, g.received,
             (SELECT ${AVAILABLE_SQL('cc', true)}
                FROM customer_credits cc WHERE cc.customer_id = c.id AND cc.currency = g.currency) AS creditAvailable,
             (SELECT COALESCE(SUM(cc.amount), 0) FROM customer_credits cc
@@ -148,6 +148,7 @@ reportsRouter.get('/customers', requirePermission('reports.view'), async (req, r
                   SUM(o.status NOT IN ('CLOSED','CANCELLED')) AS open,
                   SUM(IF(o.status = 'CANCELLED', 0, o.total_value)) AS totalValue,
                   SUM(IF(o.status = 'CANCELLED', 0, o.credit_applied_amount)) AS creditUsed,
+                  SUM(IF(o.status = 'CANCELLED', 0, ${PAYABLE})) AS payable,
                   SUM(IF(o.status = 'CANCELLED', 0, ${RECEIVED})) AS received
            FROM orders o GROUP BY o.customer_id, o.currency) g
      JOIN customers c ON c.id = g.customer_id
@@ -159,7 +160,7 @@ reportsRouter.get('/customers', requirePermission('reports.view'), async (req, r
     orders: Number(r.orders),
     closed: Number(r.closed),
     open: Number(r.open),
-    outstanding: (Number(r.totalValue) - Number(r.creditUsed) - Number(r.received)).toFixed(2),
+    outstanding: (Number(r.payable) - Number(r.received)).toFixed(2),
   }));
   if (fmt !== 'json') {
     const rows = data.map((r) => [r.customerName, r.currency, r.orders, r.open, r.closed, r.totalValue, r.received, r.outstanding, r.creditAvailable, r.refunded]);
@@ -237,7 +238,7 @@ reportsRouter.get('/sales', requirePermission('reports.view'), async (req, res) 
                   SUM(o.status = 'CLOSED') AS closed,
                   SUM(o.total_value) AS totalValue,
                   SUM(${RECEIVED}) AS received,
-                  SUM(o.total_value - o.credit_applied_amount - ${RECEIVED}) AS outstanding
+                  SUM(${PAYABLE} - ${RECEIVED}) AS outstanding
            FROM orders o
            ${w.sql}
            GROUP BY o.created_by, o.currency) g
@@ -295,7 +296,7 @@ reportsRouter.get('/sales', requirePermission('reports.view'), async (req, res) 
       ],
       rows,
       // Plain "minus": the PDF's built-in font has no minus sign.
-      footer: ['Outstanding = order value minus customer credit used minus received. Customers are counted per sales person, so they are not added up.'],
+      footer: ['Outstanding = amount payable (advance + balance) minus received. Customers are counted per sales person, so they are not added up.'],
     });
   }
   const totals = totalsByCurrency(data).map((t) => ({

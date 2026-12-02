@@ -1,10 +1,11 @@
 /** MD/Admin: overview, pending actions, cancellations. Read-only apart from cancelling (in orders route). */
 import { Router } from 'express';
 import type { RowDataPacket } from 'mysql2';
-import { RECEIVED } from '../services/received.js';
+import { PAYABLE, RECEIVED } from '../services/received.js';
 import { pool } from '../db/pool.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { stripPricing } from '../services/orders.js';
+import { NEXT_TEAM_SQL } from '../services/checks.js';
 import { STATUS_OWNER, type OrderStatus } from '../workflow/statuses.js';
 
 export const adminRouter = Router();
@@ -13,19 +14,24 @@ adminRouter.use(requireAuth, requirePermission('overview.view'));
 adminRouter.get('/summary', async (req, res) => {
   const [statusRows] = await pool.query<RowDataPacket[]>('SELECT status, COUNT(*) AS n FROM orders GROUP BY status');
   const counts = Object.fromEntries(statusRows.map((r) => [r.status, Number(r.n)])) as Partial<Record<OrderStatus, number>>;
+  // Who must act next: usually the owner of the status, but some stages wait on another team (see NEXT_TEAM_SQL).
+  const [teamRows] = await pool.query<RowDataPacket[]>(
+    `SELECT o.status, ${NEXT_TEAM_SQL} AS team, COUNT(*) AS n FROM orders o
+     WHERE o.status NOT IN ('CLOSED','CANCELLED') GROUP BY o.status, team`,
+  );
   const pendingByDept: Record<string, number> = {};
-  for (const [status, n] of Object.entries(counts)) {
-    const owner = STATUS_OWNER[status as OrderStatus];
-    if (owner) pendingByDept[owner] = (pendingByDept[owner] ?? 0) + (n ?? 0);
+  for (const r of teamRows) {
+    const owner = (r.team as string | null) ?? STATUS_OWNER[r.status as OrderStatus];
+    if (owner) pendingByDept[owner] = (pendingByDept[owner] ?? 0) + Number(r.n);
   }
   // Open orders only (not cancelled / closed), same rule as the money cards (/api/summary/money):
-  // still to collect per order = total − credit used − received, never below zero.
+  // still to collect per order = amount payable (advance + balance) − received, never below zero.
   const [money] = await pool.query<RowDataPacket[]>(
     `SELECT o.currency,
             COUNT(*) AS orders,
             SUM(o.total_value - o.credit_applied_amount) AS totalValue,
-            SUM(LEAST(${RECEIVED}, o.total_value - o.credit_applied_amount)) AS received,
-            SUM(GREATEST(o.total_value - o.credit_applied_amount - ${RECEIVED}, 0)) AS outstanding
+            SUM(LEAST(${RECEIVED}, ${PAYABLE})) AS received,
+            SUM(GREATEST(${PAYABLE} - ${RECEIVED}, 0)) AS outstanding
      FROM orders o
      WHERE o.status NOT IN ('CANCELLED','CLOSED')
      GROUP BY o.currency`,
@@ -55,12 +61,13 @@ adminRouter.get('/summary', async (req, res) => {
 adminRouter.get('/pending', async (_req, res) => {
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT o.id, o.order_no AS orderNo, o.pi_number AS piNumber, o.status, o.status_changed_at AS statusChangedAt,
-            c.company_name AS customerName, TIMESTAMPDIFF(HOUR, o.status_changed_at, NOW()) AS hoursWaiting
+            c.company_name AS customerName, TIMESTAMPDIFF(HOUR, o.status_changed_at, NOW()) AS hoursWaiting,
+            ${NEXT_TEAM_SQL} AS team
      FROM orders o JOIN customers c ON c.id = o.customer_id
      WHERE o.status NOT IN ('CLOSED','CANCELLED') ORDER BY o.status_changed_at`,
   );
   res.json({
-    orders: rows.map((r) => ({ ...r, hoursWaiting: Number(r.hoursWaiting), owner: STATUS_OWNER[r.status as OrderStatus] })),
+    orders: rows.map(({ team, ...r }) => ({ ...r, hoursWaiting: Number(r.hoursWaiting), owner: team ?? STATUS_OWNER[r.status as OrderStatus] })),
   });
 });
 

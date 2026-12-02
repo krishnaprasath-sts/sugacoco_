@@ -1,4 +1,7 @@
-/** Download an order as a Proforma Invoice or Quotation PDF. Only for people who can see pricing. */
+/**
+ * Download an order as a Proforma Invoice or Quotation PDF (only for people who can see pricing), or as an
+ * Order Sheet: the same PI details without any price, for QC, Packaging and Documentation to check against.
+ */
 import { Router } from 'express';
 import type { RowDataPacket } from 'mysql2';
 import PDFDocument from 'pdfkit';
@@ -8,6 +11,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error.js';
 import { audit } from '../services/audit.js';
 import { LOGO_PATH, hasLogo } from '../services/exportFiles.js';
+import { parseList } from '../services/orders.js';
 
 export const pdfRouter = Router();
 
@@ -68,9 +72,11 @@ export function inWords(amount: number, currency: string): string {
 }
 
 pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
-  if (!req.user!.canViewPricing) throw new HttpError(403, 'You do not have access to pricing documents');
   const type = String(req.params.type).toLowerCase();
-  if (type !== 'pi' && type !== 'quotation') throw new HttpError(404, 'Unknown document type');
+  if (type !== 'pi' && type !== 'quotation' && type !== 'order-sheet') throw new HttpError(404, 'Unknown document type');
+  /** The order sheet carries no prices, so everyone who can open the order may download it. */
+  const priced = type !== 'order-sheet';
+  if (priced && !req.user!.canViewPricing) throw new HttpError(403, 'You do not have access to pricing documents');
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1) throw new HttpError(404, 'Order not found');
 
@@ -82,13 +88,13 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
   );
   if (!o) throw new HttpError(404, 'Order not found');
   const [items] = await pool.query<RowDataPacket[]>(
-    'SELECT product_name, specification, quantity, unit, unit_price, line_total FROM order_items WHERE order_id = ? ORDER BY sort_order, id',
+    'SELECT product_name, hsn_code, specification, quantity, unit, unit_price, line_total FROM order_items WHERE order_id = ? ORDER BY sort_order, id',
     [id],
   );
 
   const isPi = type === 'pi';
-  const title = isPi ? 'PROFORMA INVOICE' : 'QUOTATION';
-  const fileName = `${isPi ? 'PI' : 'Quotation'}-${String(o.pi_number).replace(/[^\w.-]+/g, '_')}.pdf`;
+  const title = !priced ? 'ORDER SHEET' : isPi ? 'PROFORMA INVOICE' : 'QUOTATION';
+  const fileName = `${!priced ? 'OrderSheet' : isPi ? 'PI' : 'Quotation'}-${String(o.pi_number).replace(/[^\w.-]+/g, '_')}.pdf`;
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
   res.setHeader('Cache-Control', 'no-store');
@@ -120,7 +126,7 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
   doc.fillColor('#111827').font('Helvetica-Bold').fontSize(15).text(title, L + W / 2, 30, { width: W / 2, align: 'right' });
   doc.font('Helvetica').fontSize(9).fillColor(GREY);
   const meta: [string, string][] = [
-    [isPi ? 'PI no' : 'Ref no', String(o.pi_number)],
+    [isPi || !priced ? 'PI no' : 'Ref no', String(o.pi_number)],
     ['Date', date(o.pi_date)],
     ['Order no', String(o.order_no ?? '—')],
     ['Sales contact', String(o.sales_name)],
@@ -149,17 +155,46 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
     o.country,
     [o.c_phone && `Phone: ${o.c_phone}`, o.c_email && `Email: ${o.c_email}`].filter(Boolean).join('  ·  '),
   ].filter(Boolean) as string[];
-  for (const line of addr) doc.text(line, { width: W });
-  y = doc.y + 16;
+  for (const line of addr) doc.text(line, { width: W / 2 - 10 });
+  const billBottom = doc.y;
+
+  // Shipment details on the right of the address.
+  const shipment: [string, string][] = (
+    [
+      ['Incoterm', o.incoterm],
+      ['Destination', [o.destination_port, o.destination_country].filter(Boolean).join(', ')],
+      ['Manufacturing unit', o.manufacturing_unit],
+    ] as [string, string | null][]
+  ).filter((r): r is [string, string] => !!r[1]);
+  let shipBottom = y;
+  if (shipment.length) {
+    const sx = L + W / 2 + 10;
+    doc.fillColor(PLUM).font('Helvetica-Bold').fontSize(9).text('SHIPMENT', sx, y);
+    let sy = y + 14;
+    for (const [k, v] of shipment) {
+      doc.fillColor(GREY).font('Helvetica').fontSize(9).text(`${k}:`, sx, sy, { width: 95 });
+      doc.fillColor('#111827').font('Helvetica-Bold').text(String(v), sx + 98, sy, { width: W / 2 - 108 });
+      sy = Math.max(doc.y, sy + 13) + 2;
+    }
+    shipBottom = sy;
+  }
+  y = Math.max(billBottom, shipBottom) + 16;
 
   // Items table
+  const priceCols = priced
+    ? [
+        { k: `Rate (${o.currency})`, w: 85, align: 'right' as const },
+        { k: `Amount (${o.currency})`, w: 100, align: 'right' as const },
+      ]
+    : [];
+  const fixed = 24 + 62 + 66 + 45 + priceCols.reduce((n, c) => n + c.w, 0);
   const cols = [
     { k: '#', w: 24, align: 'left' as const },
-    { k: 'Product / specification', w: W - 24 - 70 - 45 - 95 - 105, align: 'left' as const },
-    { k: 'Qty', w: 70, align: 'right' as const },
+    { k: 'Product / specification', w: W - fixed, align: 'left' as const },
+    { k: 'HSN code', w: 62, align: 'left' as const },
+    { k: 'Qty', w: 66, align: 'right' as const },
     { k: 'Unit', w: 45, align: 'left' as const },
-    { k: `Rate (${o.currency})`, w: 95, align: 'right' as const },
-    { k: `Amount (${o.currency})`, w: 105, align: 'right' as const },
+    ...priceCols,
   ];
   const drawHead = () => {
     doc.rect(L, y, W, 22).fill(PLUM);
@@ -185,7 +220,7 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
     }
     if (i % 2) doc.rect(L, y, W, h).fill('#FAF8FC');
     let x = L;
-    const cells = [String(i + 1), '', qty(it.quantity), String(it.unit), num(it.unit_price, o.currency), num(it.line_total, o.currency)];
+    const cells = [String(i + 1), '', String(it.hsn_code ?? '—'), qty(it.quantity), String(it.unit), num(it.unit_price, o.currency), num(it.line_total, o.currency)];
     cols.forEach((c, ci) => {
       if (ci === 1) {
         doc.fillColor('#111827').font('Helvetica-Bold').fontSize(9).text(String(it.product_name), x + 6, y + 6, { width: c.w - 12 });
@@ -199,26 +234,36 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
     doc.moveTo(L, y).lineTo(R, y).strokeColor(LINE).lineWidth(0.5).stroke();
   });
 
-  // Totals on the right
+  // Totals on the right (never on the order sheet)
   y += 10;
-  const total = Number(o.total_value);
-  const credit = Number(o.credit_applied_amount);
-  const rows: [string, string, boolean?][] = [['Order total', money(total, o.currency), true]];
-  if (isPi) {
-    if (credit > 0) rows.push(['Less: credit from earlier orders', `- ${money(credit, o.currency)}`]);
-    rows.push([`Advance (${Number(o.advance_percent)}%)`, money(o.advance_amount, o.currency)]);
-    rows.push(['Balance before shipment', money(o.balance_amount, o.currency)]);
+  if (priced) {
+    const total = Number(o.total_value);
+    const credit = Number(o.credit_applied_amount);
+    const shipping = Number(o.shipping_charge);
+    const advance = Number(o.advance_amount);
+    const rows: [string, string, boolean?][] = [];
+    if (shipping > 0) {
+      rows.push(['Products', money(total - shipping, o.currency)]);
+      rows.push(['Shipping charge', money(shipping, o.currency)]);
+    }
+    rows.push(['Order total', money(total, o.currency), true]);
+    if (isPi) {
+      if (credit > 0) rows.push(['Less: credit from earlier orders', `- ${money(credit, o.currency)}`]);
+      // Advance and balance are whatever was agreed for this order; either can be left out.
+      if (advance > 0) rows.push([`Advance (${Number(o.advance_percent)}%)`, money(advance, o.currency)]);
+      rows.push(['Balance before BL release', money(o.balance_amount, o.currency)]);
+    }
+    const tx = L + W / 2;
+    for (const [k, v, bold] of rows) {
+      if (bold) doc.rect(tx, y - 4, W / 2, 22).fill('#F3EEF7');
+      doc.fillColor(bold ? PLUM : '#374151').font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 10.5 : 9);
+      doc.text(k, tx + 8, y + 2, { width: W / 4 });
+      doc.text(v, tx + W / 4, y + 2, { width: W / 4 - 8, align: 'right' });
+      y += bold ? 24 : 16;
+    }
+    doc.fillColor(GREY).font('Helvetica-Oblique').fontSize(8.5).text(`Amount in words: ${inWords(total, String(o.currency))}`, L, y + 4, { width: W });
+    y = doc.y + 14;
   }
-  const tx = L + W / 2;
-  for (const [k, v, bold] of rows) {
-    if (bold) doc.rect(tx, y - 4, W / 2, 22).fill('#F3EEF7');
-    doc.fillColor(bold ? PLUM : '#374151').font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 10.5 : 9);
-    doc.text(k, tx + 8, y + 2, { width: W / 4 });
-    doc.text(v, tx + W / 4, y + 2, { width: W / 4 - 8, align: 'right' });
-    y += bold ? 24 : 16;
-  }
-  doc.fillColor(GREY).font('Helvetica-Oblique').fontSize(8.5).text(`Amount in words: ${inWords(total, String(o.currency))}`, L, y + 4, { width: W });
-  y = doc.y + 14;
 
   const section = (head: string, body: string | null) => {
     if (!body) return;
@@ -226,15 +271,20 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
     doc.fillColor('#374151').font('Helvetica').fontSize(9).text(body, L, doc.y + 3, { width: W });
     y = doc.y + 12;
   };
-  section('PAYMENT TERMS', o.payment_terms);
-  section('REMARKS', o.remarks);
-  if (!isPi) section('VALIDITY', 'This quotation is valid for 15 days from the date above. Prices and availability are subject to confirmation.');
+  const packaging = parseList(o.packaging_types).join(', ');
+  if (priced) section('PAYMENT TERMS', o.payment_terms);
+  section('PACKAGING TYPE', packaging || null);
+  // Production instructions are for the factory: on the order sheet, not on what the customer receives.
+  if (!priced) section('PRE-PRODUCTION REMARKS / INSTRUCTIONS', o.pre_production_remarks);
+  // General remarks can mention prices, so they stay off the price-free order sheet.
+  if (priced) section('REMARKS', o.remarks);
+  if (priced && !isPi) section('VALIDITY', 'This quotation is valid for 15 days from the date above. Prices and availability are subject to confirmation.');
 
   // Signature + footer
   const sy = Math.max(y + 20, doc.page.height - 130);
   doc.fillColor('#111827').font('Helvetica-Bold').fontSize(9).text(`For ${env.company.name}`, R - 200, sy, { width: 200, align: 'right' });
   doc.moveTo(R - 160, sy + 46).lineTo(R, sy + 46).strokeColor('#9CA3AF').lineWidth(0.7).stroke();
   doc.fillColor(GREY).font('Helvetica').fontSize(8).text('Authorised signatory', R - 200, sy + 50, { width: 200, align: 'right' });
-  doc.fillColor(GREY).fontSize(7.5).text('This is a computer-generated document.', L, doc.page.height - 50, { width: W, align: 'center' });
+  doc.fillColor(GREY).fontSize(7.5).text(priced ? 'This is a computer-generated document.' : 'Internal order sheet: PI details without prices.', L, doc.page.height - 50, { width: W, align: 'center' });
   doc.end();
 });

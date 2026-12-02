@@ -11,6 +11,7 @@ export const DOCUMENT_CATEGORIES = [
   'CONTAINER_IMAGE',
   'LOADING_IMAGE',
   'QC_MEDIA',
+  'LAB_REPORT',
   'PACKAGING_IMAGE',
   'PACKAGING_DOC',
   'SHIPPING_DOC',
@@ -28,11 +29,13 @@ export const FINANCIAL_CATEGORIES: readonly DocumentCategory[] = ['QUOTATION', '
  * A user gets every category of every permission their role has.
  */
 const UPLOAD_RULES: { perm: Permission; categories: readonly DocumentCategory[]; from?: OrderStatus }[] = [
-  { perm: 'orders.create', categories: ['QUOTATION', 'PI', 'ADVANCE_VOUCHER', 'BALANCE_VOUCHER', 'OTHER'] },
+  // Lab reports are optional and can be added at any time, before or after production.
+  { perm: 'orders.create', categories: ['QUOTATION', 'PI', 'ADVANCE_VOUCHER', 'BALANCE_VOUCHER', 'LAB_REPORT', 'OTHER'] },
   { perm: 'payments.record', categories: ['ADVANCE_VOUCHER', 'BALANCE_VOUCHER'] },
-  { perm: 'qc.work', categories: ['QC_MEDIA', 'CONTAINER_IMAGE', 'LOADING_IMAGE'], from: 'AWAITING_QC' },
+  { perm: 'qc.work', categories: ['QC_MEDIA', 'LAB_REPORT', 'CONTAINER_IMAGE', 'LOADING_IMAGE'], from: 'AWAITING_QC' },
   { perm: 'packaging.work', categories: ['PACKAGING_IMAGE', 'PACKAGING_DOC'], from: 'AWAITING_PACKAGING' },
-  { perm: 'documentation.work', categories: ['SHIPPING_DOC', 'LOADING_BILL', 'OTHER'], from: 'READY_FOR_DOCUMENTATION' },
+  // Documentation books containers while production is going on, so its files open at the same time.
+  { perm: 'documentation.work', categories: ['LOADING_IMAGE', 'CONTAINER_IMAGE', 'SHIPPING_DOC', 'LOADING_BILL', 'OTHER'], from: 'AWAITING_QC' },
 ];
 
 export function uploadCategoriesAt(user: AuthUser, status: OrderStatus): readonly DocumentCategory[] {

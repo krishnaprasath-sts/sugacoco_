@@ -1,5 +1,6 @@
 /** In-app notifications: tell the team that now owns an order, and the Sales person who created it. */
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
+import type { Permission } from '../auth/permissions.js';
 import { parsePermissions, seesPricing } from '../auth/users.js';
 import { STATUS_LABEL, STATUS_PERMISSION, type OrderStatus } from '../workflow/statuses.js';
 
@@ -10,37 +11,62 @@ const TELL_SALES: OrderStatus[] = [
   'BALANCE_REJECTED',
   'READY_FOR_DOCUMENTATION',
   'AWAITING_DOCUMENT_RELEASE', // balance approved
+  'AWAITING_DELIVERY', // BL released: Sales follows the shipment until the customer collects it
   'CLOSED',
   'CANCELLED',
 ];
 
 /**
- * Every container is loaded, so the balance payment can be recorded now.
- * The status does not change at this point, so the usual status notification does not fire.
- * Goes to the Sales person who created the order and everyone who records payments; when no balance
- * is due, to Accounts instead, who confirm that before gate-in.
+ * A message about an order that is not a status change (QC / packaging update, a step ticked).
+ * Goes to everyone whose role has one of `permissions`, and to the Sales person who created the order
+ * when `creator` is set. Never to the person who did it. Keep `message` free of amounts.
  */
-export async function notifyBalanceDue(conn: PoolConnection, actorId: number, orderId: number) {
+export async function notifyTeam(
+  conn: PoolConnection,
+  actorId: number,
+  orderId: number,
+  opts: { title: string; message?: string | null; permissions: Permission[]; creator?: boolean },
+) {
   const [[order]] = await conn.query<RowDataPacket[]>(
-    `SELECT o.order_no AS orderNo, o.created_by AS createdBy, o.balance_amount AS balanceAmount, c.company_name AS customerName
+    `SELECT o.order_no AS orderNo, o.created_by AS createdBy, c.company_name AS customerName
      FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = ?`,
     [orderId],
   );
   if (!order) return;
-  const noBalance = Number(order.balanceAmount) === 0;
-  const [team] = await conn.query<RowDataPacket[]>(
-    `SELECT u.id FROM users u
-     WHERE u.is_active = 1 AND EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = u.role_id AND rp.permission = ?)`,
-    [noBalance ? 'payments.verify' : 'payments.record'],
-  );
-  const recipients = new Set<number>(team.map((u) => Number(u.id)));
-  if (!noBalance) recipients.add(Number(order.createdBy));
+  const recipients = new Set<number>();
+  if (opts.permissions.length) {
+    const [team] = await conn.query<RowDataPacket[]>(
+      `SELECT u.id FROM users u
+       WHERE u.is_active = 1 AND EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = u.role_id AND rp.permission IN (?))`,
+      [opts.permissions],
+    );
+    for (const u of team) recipients.add(Number(u.id));
+  }
+  if (opts.creator) recipients.add(Number(order.createdBy));
   recipients.delete(actorId);
   if (!recipients.size) return;
-  const title = `${order.orderNo ?? `Order #${orderId}`}: All containers loaded`;
-  const message = `${order.customerName} · ${noBalance ? 'No balance due: confirm it so gate-in can start' : 'Record the balance payment'}`;
+  const title = `${order.orderNo ?? `Order #${orderId}`}: ${opts.title}`.slice(0, 200);
+  const message = [order.customerName, opts.message].filter(Boolean).join(' · ').slice(0, 500);
   const values = [...recipients].map((id) => [id, orderId, title, message, `/orders/${orderId}`]);
   await conn.query('INSERT INTO notifications (user_id, order_id, title, message, link) VALUES ?', [values]);
+}
+
+/**
+ * Every container has gated in, so the balance payment can be recorded now.
+ * The status does not change at this point, so the usual status notification does not fire.
+ * Goes to the Sales person who created the order and everyone who records payments; when no balance
+ * is due, to Accounts instead, who confirm that before the BL is released.
+ */
+export async function notifyBalanceDue(conn: PoolConnection, actorId: number, orderId: number) {
+  const [[order]] = await conn.query<RowDataPacket[]>('SELECT balance_amount AS balanceAmount FROM orders WHERE id = ?', [orderId]);
+  if (!order) return;
+  const noBalance = Number(order.balanceAmount) === 0;
+  await notifyTeam(conn, actorId, orderId, {
+    title: 'All containers gated in',
+    message: noBalance ? 'No balance due: confirm it so the BL can be released' : 'Record the balance payment',
+    permissions: [noBalance ? 'payments.verify' : 'payments.record'],
+    creator: !noBalance,
+  });
 }
 
 export async function notifyStatusChange(conn: PoolConnection, actorId: number, orderId: number, to: OrderStatus, remarks?: string | null) {

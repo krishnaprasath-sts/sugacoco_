@@ -1,22 +1,82 @@
 /** Order read helpers shared by routes. All pricing is stripped for users who may not see it. */
 import type { RowDataPacket } from 'mysql2';
+import type { Pool, PoolConnection } from 'mysql2/promise';
 import { pool } from '../db/pool.js';
+import type { Department } from '../auth/roles.js';
 import { can, type AuthUser } from '../auth/users.js';
 import { HttpError } from '../middleware/error.js';
 import { canView, uploadCategoriesAt } from '../workflow/documents.js';
 import { isLocked, STATUS_PERMISSION, type OrderStatus } from '../workflow/statuses.js';
 import { closureChecklist } from '../routes/accounts.js';
+import { DELIVERY_CHECKS, getChecks } from './checks.js';
 
 const QC_WORKING: OrderStatus[] = ['AWAITING_QC', 'QC_IN_PROGRESS', 'WAITING_FOR_MATERIALS', 'AWAITING_QUALITY_CHECK'];
 const PACKAGING_WORKING: OrderStatus[] = ['AWAITING_PACKAGING', 'PACKAGING_IN_PROGRESS', 'PACKAGING_ON_HOLD', 'PACKAGING_ISSUE'];
-const DOCS_EDITABLE: OrderStatus[] = ['READY_FOR_DOCUMENTATION', 'DOCUMENTATION_IN_PROGRESS', 'AWAITING_BALANCE_VERIFICATION', 'BALANCE_REJECTED', 'AWAITING_DOCUMENT_RELEASE'];
+/**
+ * Stages where Documentation can work on containers: from production onwards (containers are booked while
+ * production is going on) until the order is completed. Same list as routes/documentation.ts.
+ */
+export const DOCS_EDITABLE: OrderStatus[] = [
+  ...QC_WORKING, ...PACKAGING_WORKING,
+  'READY_FOR_DOCUMENTATION', 'DOCUMENTATION_IN_PROGRESS', 'AWAITING_BALANCE_VERIFICATION', 'BALANCE_REJECTED',
+  'AWAITING_DOCUMENT_RELEASE', 'AWAITING_DELIVERY', 'AWAITING_FINAL_VERIFICATION',
+];
+/** Containers can be added or removed, and gate-in recorded for the first time, until the balance is recorded. */
+export const BOOKING_STAGES: OrderStatus[] = [...QC_WORKING, ...PACKAGING_WORKING, 'READY_FOR_DOCUMENTATION', 'DOCUMENTATION_IN_PROGRESS'];
+/** Gate-in needs the goods packed: from Ready for Documentation onwards. */
+export const GATE_IN_STAGES: OrderStatus[] = DOCS_EDITABLE.filter((s) => !QC_WORKING.includes(s) && !PACKAGING_WORKING.includes(s));
+/** The BL is recorded once the balance is approved, and can be corrected until the order is completed. */
+export const RELEASE_STAGES: OrderStatus[] = ['AWAITING_DOCUMENT_RELEASE', 'AWAITING_DELIVERY', 'AWAITING_FINAL_VERIFICATION'];
+
+/**
+ * Files that must be on the order before the advance can be approved (change request S5, S7): PI and Quotation,
+ * and, when an advance payment is waiting, its SWIFT copy. Names of what is missing; empty when nothing is.
+ * The SWIFT copy must belong to the payment being approved: a file linked to it, or an unlinked one uploaded
+ * after the last rejection. The proof of an earlier, rejected payment does not count.
+ */
+export async function missingAtAdvance(db: Pool | PoolConnection, orderId: number): Promise<string[]> {
+  const [[payment]] = await db.query<RowDataPacket[]>(
+    `SELECT id FROM payments WHERE order_id = ? AND payment_type = 'ADVANCE' AND status = 'PENDING' ORDER BY id DESC LIMIT 1`,
+    [orderId],
+  );
+  const [files] = await db.query<RowDataPacket[]>(
+    `SELECT d.category, d.payment_id AS paymentId,
+            d.created_at > COALESCE((SELECT MAX(v.verified_at) FROM payment_verifications v JOIN payments p ON p.id = v.payment_id
+                                     WHERE p.order_id = d.order_id AND p.payment_type = 'ADVANCE' AND v.decision = 'REJECTED'), '1970-01-01') AS afterRejection
+     FROM order_documents d
+     WHERE d.order_id = ? AND d.deleted_at IS NULL AND d.category IN ('PI', 'QUOTATION', 'ADVANCE_VOUCHER')`,
+    [orderId],
+  );
+  const has = (category: string) => files.some((f) => f.category === category);
+  const proof = files.some(
+    (f) => f.category === 'ADVANCE_VOUCHER' && (f.paymentId === payment?.id || (f.paymentId === null && Number(f.afterRejection) === 1)),
+  );
+  return [!has('PI') && 'PI', !has('QUOTATION') && 'Quotation', !!payment && !proof && 'SWIFT copy'].filter((v): v is string => !!v);
+}
+
+/** Completion checklist lines about payments and credit: only for people who may see prices. */
+const MONEY_CHECKS = ['advance', 'balance', 'noPending', 'credit'];
+
+/** A JSON list saved as text (orders.packaging_types) → array. */
+export function parseList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String);
+  if (typeof value !== 'string' || !value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
 
 const FINANCIAL_ORDER_FIELDS = [
   'totalValue',
+  'shippingCharge',
   'advancePercent',
   'advanceAmount',
   'balanceAmount',
   'creditAppliedAmount',
+  'receivedAmount',
   'paymentTerms',
   'closureRemarks',
 ] as const;
@@ -29,7 +89,7 @@ export function stripPricing<T extends Record<string, unknown>>(row: T, fields: 
 }
 
 // Field names that hold money in audit entries (order, payment and credit changes).
-const MONEY_KEY = /amount|price|total|value|percent|paymentTerms/i;
+const MONEY_KEY = /amount|price|total|value|percent|charge|paymentTerms/i;
 /** A copy of an audit entry's details without any money fields, at every depth. */
 export function withoutMoney(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutMoney);
@@ -45,12 +105,17 @@ export function withoutMoney(value: unknown): unknown {
 
 const ORDER_COLUMNS = `
   o.id, o.order_no AS orderNo, o.customer_id AS customerId, o.pi_number AS piNumber, o.pi_date AS piDate,
-  o.currency, o.total_value AS totalValue, o.advance_percent AS advancePercent, o.advance_amount AS advanceAmount,
-  o.balance_amount AS balanceAmount, o.credit_applied_amount AS creditAppliedAmount, o.payment_terms AS paymentTerms,
-  o.remarks, o.status, o.status_changed_at AS statusChangedAt, o.qc_status AS qcStatus,
-  o.expected_ready_date AS expectedReadyDate, o.packaging_status AS packagingStatus,
+  o.currency, o.total_value AS totalValue, o.shipping_charge AS shippingCharge, o.advance_percent AS advancePercent,
+  o.advance_amount AS advanceAmount, o.balance_amount AS balanceAmount, o.credit_applied_amount AS creditAppliedAmount,
+  o.received_amount AS receivedAmount, o.payment_terms AS paymentTerms,
+  o.incoterm, o.freight_included AS freightIncluded, o.manufacturing_unit AS manufacturingUnit, o.destination_country AS destinationCountry,
+  o.destination_port AS destinationPort,
+  o.remarks, o.pre_production_remarks AS preProductionRemarks, o.status, o.status_changed_at AS statusChangedAt, o.qc_status AS qcStatus,
+  o.expected_ready_date AS expectedReadyDate, o.packaging_status AS packagingStatus, o.packaging_types AS packagingTypes,
   o.created_by AS createdBy, cu.name AS createdByName, o.created_at AS createdAt, o.updated_at AS updatedAt,
-  o.closed_at AS closedAt, o.closure_remarks AS closureRemarks`;
+  o.closed_at AS closedAt, o.closure_remarks AS closureRemarks,
+  o.review_rating AS reviewRating, o.review_text AS reviewText, o.reviewed_at AS reviewedAt,
+  (SELECT ru.name FROM users ru WHERE ru.id = o.reviewed_by) AS reviewedByName`;
 
 export async function getOrderRow(id: number) {
   const [[row]] = await pool.query<RowDataPacket[]>(
@@ -77,11 +142,11 @@ export async function getOrderDetail(id: number, user: AuthUser) {
 
   const [[customer]] = await pool.query<RowDataPacket[]>(
     `SELECT id, company_name AS companyName, contact_person AS contactPerson, email, phone,
-            city, state, country FROM customers WHERE id = ?`,
+            city, state, country, manufacturing_unit AS manufacturingUnit FROM customers WHERE id = ?`,
     [order.customerId],
   );
   const [items] = await pool.query<RowDataPacket[]>(
-    `SELECT id, product_id AS productId, product_name AS productName, specification, quantity, unit,
+    `SELECT id, product_id AS productId, product_name AS productName, hsn_code AS hsnCode, specification, quantity, unit,
             quantity_mt AS quantityMt, unit_price AS unitPrice, line_total AS lineTotal
      FROM order_items WHERE order_id = ? ORDER BY sort_order, id`,
     [id],
@@ -148,7 +213,7 @@ export async function getOrderDetail(id: number, user: AuthUser) {
     [id],
   );
   const [billReleases] = await pool.query<RowDataPacket[]>(
-    `SELECT b.id, b.document_type AS documentType, b.document_reference AS documentReference, b.document_id AS documentId,
+    `SELECT b.id, b.document_type AS documentType, b.bl_type AS blType, b.document_reference AS documentReference, b.document_id AS documentId,
             b.release_status AS releaseStatus, b.release_date AS releaseDate, b.remarks, u.name AS recordedByName, b.created_at AS createdAt
      FROM bill_releases b JOIN users u ON u.id = b.recorded_by WHERE b.order_id = ? ORDER BY b.id`,
     [id],
@@ -167,6 +232,15 @@ export async function getOrderDetail(id: number, user: AuthUser) {
     );
   }
 
+  const [documentChecklist] = await pool.query<RowDataPacket[]>(
+    `SELECT k.id, k.label, k.is_done AS isDone, k.done_at AS doneAt, u.name AS doneByName
+     FROM order_document_checklist k LEFT JOIN users u ON u.id = k.done_by WHERE k.order_id = ? ORDER BY k.sort_order, k.id`,
+    [id],
+  );
+  const checks = await getChecks(pool, id, order.status, user);
+  order.packagingTypes = parseList(order.packagingTypes);
+  order.freightIncluded = order.freightIncluded === 1;
+
   const locked = isLocked(order.status);
   const canRecord = can(user, 'payments.record');
   // Order details, advance and credit use can change only until Accounts approves the advance.
@@ -175,7 +249,18 @@ export async function getOrderDetail(id: number, user: AuthUser) {
   const hasPendingAdvance = payments.some((p) => p.paymentType === 'ADVANCE' && p.status === 'PENDING');
   const hasApprovedAdvance = payments.some((p) => p.paymentType === 'ADVANCE' && p.status === 'APPROVED');
   const hasOpenBalance = payments.some((p) => p.paymentType === 'BALANCE' && (p.status === 'PENDING' || p.status === 'APPROVED'));
-  const allLoaded = containers.length > 0 && containers.every((c) => c.loadingDate);
+  const allGated = containers.length > 0 && containers.every((c) => c.gateInDate);
+  // Asked separately from `payments`, which is loaded only for people who see prices.
+  const [[advanceRows]] = await pool.query<RowDataPacket[]>(
+    `SELECT COUNT(*) AS n FROM payments WHERE order_id = ? AND payment_type = 'ADVANCE' AND status = 'PENDING'`,
+    [id],
+  );
+  const advanceRecorded = Number(advanceRows.n) > 0;
+  // An advance is payable but Sales has not recorded the payment (with its SWIFT copy) yet:
+  // there is nothing for Accounts to approve, so the order waits on Sales, not on Accounts.
+  const advanceWaitingForSales = order.status === 'AWAITING_ADVANCE_VERIFICATION' && Number(order.advanceAmount) > 0 && !advanceRecorded;
+  const released = billReleases.some((b) => b.releaseStatus === 'RELEASED');
+  const delivered = checks.some((c) => c.key === 'DELIVERED' && c.done);
 
   // Accounts can verify the pending payment that matches the stage the order is in.
   const verifyType =
@@ -186,14 +271,40 @@ export async function getOrderDetail(id: number, user: AuthUser) {
       : null;
 
   const docsStage = DOCS_EDITABLE.includes(order.status);
-  // Once every container is loaded, Documentation is done for now: Sales records the balance
-  // (or Accounts confirms there is none) before gate-in can start.
-  const waitingOn =
-    order.status === 'DOCUMENTATION_IN_PROGRESS' && allLoaded
-      ? Number(order.balanceAmount) === 0
-        ? 'payments.verify'
-        : 'payments.record'
-      : STATUS_PERMISSION[order.status];
+  // Nothing is payable at a payment stage and no payment is waiting: Accounts confirms it so the order can move on.
+  // (Also after a rejection, when the amount was since set to 0.) Never while a payment is waiting: that one is verified.
+  const noAdvanceDue = ['AWAITING_ADVANCE_VERIFICATION', 'ADVANCE_REJECTED'].includes(order.status) && Number(order.advanceAmount) === 0 && !advanceRecorded;
+  const noBalanceDue = ['DOCUMENTATION_IN_PROGRESS', 'BALANCE_REJECTED'].includes(order.status) && Number(order.balanceAmount) === 0 && allGated;
+  const noPaymentType: 'ADVANCE' | 'BALANCE' | null = noAdvanceDue ? 'ADVANCE' : noBalanceDue ? 'BALANCE' : null;
+  // Once every container has gated in, Documentation is done for now: Sales records the balance
+  // (or Accounts confirms there is none) before the BL can be released.
+  const waitingOn = advanceWaitingForSales
+    ? 'payments.record'
+    : noPaymentType
+      ? 'payments.verify'
+      : order.status === 'DOCUMENTATION_IN_PROGRESS' && allGated
+        ? 'payments.record'
+        : STATUS_PERMISSION[order.status];
+  // After the BL is released several teams each have steps to tick: it is your turn while one of yours is open.
+  const openDelivery = checks.filter((c) => DELIVERY_CHECKS.includes(c.key) && !c.done);
+  const yourTurn = order.status === 'AWAITING_DELIVERY' ? openDelivery.some((c) => c.canToggle) : !!waitingOn && can(user, waitingOn);
+  /**
+   * The team that acts next when it is not simply the owner of the status (same rules as NEXT_TEAM_SQL in checks.ts).
+   * Worked out here so the banner is right for people who cannot see the amounts too.
+   */
+  const nextTeam: Department | null = advanceWaitingForSales
+    ? 'SALES'
+    : noPaymentType
+      ? 'ACCOUNTS'
+      : order.status === 'DOCUMENTATION_IN_PROGRESS' && allGated
+        ? 'SALES'
+        : order.status === 'AWAITING_DELIVERY'
+          ? ((openDelivery.find((c) => !c.waitingFor) ?? openDelivery[0])?.team ?? null)
+          : null;
+  const advanceStage = order.status === 'AWAITING_ADVANCE_VERIFICATION' || order.status === 'ADVANCE_REJECTED';
+  const missingAtAdvanceList = advanceStage ? await missingAtAdvance(pool, id) : [];
+  // What the BL step needs before the order can move on (same as POST /documentation/orders/:id/complete).
+  const readyToShip = containers.length > 0 && containers.every((c) => c.containerNo && c.loadingDate && c.gateInDate) && released;
   return {
     order: user.canViewPricing ? order : stripPricing(order, FINANCIAL_ORDER_FIELDS),
     customer,
@@ -206,16 +317,28 @@ export async function getOrderDetail(id: number, user: AuthUser) {
     packagingUpdates,
     containers,
     billReleases,
+    documentChecklist: documentChecklist.map((k) => ({ ...k, isDone: k.isDone === 1 })),
+    checks,
     credits,
     cancellation: cancellation ?? null,
-    closureChecklist:
-      can(user, 'orders.close', 'overview.view') && order.status === 'AWAITING_FINAL_VERIFICATION' ? await closureChecklist(id) : null,
+    // Everyone working on the order sees what is still open before it can be completed.
+    closureChecklist: ['AWAITING_DELIVERY', 'AWAITING_FINAL_VERIFICATION'].includes(order.status)
+      ? (await closureChecklist(id)).filter((line) => user.canViewPricing || !MONEY_CHECKS.includes(line.key))
+      : null,
+    /** Files that must be attached before the advance can be approved (names; empty when nothing is missing). */
+    missingAtAdvance: missingAtAdvanceList,
+    /** The team that must act next when it is not the owner of the status; null = the status owner. */
+    nextTeam,
+    /** An advance is payable and Sales has not recorded the payment yet, so Accounts has nothing to approve. */
+    advanceWaitingForSales,
     permissions: {
       canEdit: editable,
       canRecordAdvance: earlyStage && canRecord && !hasPendingAdvance && !hasApprovedAdvance,
       canRecordBalance:
-        canRecord && ['DOCUMENTATION_IN_PROGRESS', 'BALANCE_REJECTED'].includes(order.status) && allLoaded && !hasOpenBalance,
-      balanceWaitingForLoading: canRecord && order.status === 'DOCUMENTATION_IN_PROGRESS' && !allLoaded,
+        canRecord && ['DOCUMENTATION_IN_PROGRESS', 'BALANCE_REJECTED'].includes(order.status) && allGated && !hasOpenBalance,
+      balanceWaitingForGateIn: canRecord && order.status === 'DOCUMENTATION_IN_PROGRESS' && !allGated,
+      /** Amounts payable: Accounts at any time while the order is open; Sales only until the advance is approved. */
+      canEditAmounts: !locked && user.canViewPricing && (can(user, 'payments.verify') || editable),
       canApplyCredit: earlyStage && canRecord,
       uploadCategories: uploadCategoriesAt(user, order.status),
       canViewPricing: user.canViewPricing,
@@ -223,21 +346,22 @@ export async function getOrderDetail(id: number, user: AuthUser) {
       canUpdateQc: can(user, 'qc.work') && QC_WORKING.includes(order.status),
       canUpdatePackaging: can(user, 'packaging.work') && PACKAGING_WORKING.includes(order.status),
       canEditContainers: can(user, 'documentation.work') && docsStage,
-      canGateIn: can(user, 'documentation.work') && order.status === 'AWAITING_DOCUMENT_RELEASE',
-      canRelease: can(user, 'documentation.work') && order.status === 'AWAITING_DOCUMENT_RELEASE',
+      canAddContainers: can(user, 'documentation.work') && BOOKING_STAGES.includes(order.status),
+      canGateIn: can(user, 'documentation.work') && GATE_IN_STAGES.includes(order.status),
+      canRelease: can(user, 'documentation.work') && RELEASE_STAGES.includes(order.status),
+      /** The BL is released and every container has gated in: Documentation can move the order on. */
+      canCompleteRelease: can(user, 'documentation.work') && order.status === 'AWAITING_DOCUMENT_RELEASE' && readyToShip,
+      canEditChecklist: can(user, 'documentation.work') && !locked,
+      /** Packaging type: Packaging while it is their stage (Sales sets it on the order form). */
+      canEditPackagingTypes: can(user, 'packaging.work') && PACKAGING_WORKING.includes(order.status),
+      /** Sales: after the customer collected the shipment, also once the order is completed. */
+      canReview: can(user, 'orders.create') && order.status !== 'CANCELLED' && (delivered || order.status === 'CLOSED'),
       canClose: can(user, 'orders.close') && order.status === 'AWAITING_FINAL_VERIFICATION',
       canCancel: can(user, 'orders.cancel') && !locked,
       canManageTracking: can(user, 'tracking.manage'),
       /** The current stage waits on someone with this user's permissions. */
-      yourTurn: !!waitingOn && can(user, waitingOn),
-      confirmNoPaymentType:
-        !can(user, 'payments.verify')
-          ? null
-          : order.status === 'AWAITING_ADVANCE_VERIFICATION' && Number(order.advanceAmount) === 0
-            ? 'ADVANCE'
-            : order.status === 'DOCUMENTATION_IN_PROGRESS' && Number(order.balanceAmount) === 0 && allLoaded
-              ? 'BALANCE'
-              : null,
+      yourTurn,
+      confirmNoPaymentType: can(user, 'payments.verify') ? noPaymentType : null,
     },
   };
 }

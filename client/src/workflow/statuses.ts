@@ -17,6 +17,7 @@ export type OrderStatus =
   | 'AWAITING_BALANCE_VERIFICATION'
   | 'BALANCE_REJECTED'
   | 'AWAITING_DOCUMENT_RELEASE'
+  | 'AWAITING_DELIVERY'
   | 'AWAITING_FINAL_VERIFICATION'
   | 'CLOSED'
   | 'CANCELLED';
@@ -39,8 +40,10 @@ export const STATUS: Record<OrderStatus, { label: string; color: ChipColor; owne
   DOCUMENTATION_IN_PROGRESS: { label: 'Documentation In Progress', color: 'info', owner: 'DOCUMENTATION' },
   AWAITING_BALANCE_VERIFICATION: { label: 'Awaiting Balance Payment Verification', color: 'warning', owner: 'ACCOUNTS' },
   BALANCE_REJECTED: { label: 'Balance Payment Rejected', color: 'error', owner: 'SALES' },
-  AWAITING_DOCUMENT_RELEASE: { label: 'Awaiting Document Release', color: 'info', owner: 'DOCUMENTATION' },
-  AWAITING_FINAL_VERIFICATION: { label: 'Awaiting Final Accounts Verification', color: 'warning', owner: 'ACCOUNTS' },
+  AWAITING_DOCUMENT_RELEASE: { label: 'Awaiting BL Release', color: 'info', owner: 'DOCUMENTATION' },
+  // After the BL is released the order stays open: courier / email (Documentation, Accounts) and delivery (Sales).
+  AWAITING_DELIVERY: { label: 'Shipped · Documents & Delivery', color: 'info', owner: 'DOCUMENTATION' },
+  AWAITING_FINAL_VERIFICATION: { label: 'Awaiting Completion', color: 'warning', owner: 'ACCOUNTS' },
   CLOSED: { label: 'Completed / Closed', color: 'success', owner: null },
   CANCELLED: { label: 'Cancelled', color: 'default', owner: null },
 };

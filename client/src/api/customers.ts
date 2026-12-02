@@ -14,6 +14,8 @@ export type Customer = {
   city: string | null;
   state: string | null;
   country: string | null;
+  /** The unit that produces this customer's orders (pre-filled on a new order). */
+  manufacturingUnit: string | null;
   postalCode: string | null;
   notes: string | null;
   createdAt: string;

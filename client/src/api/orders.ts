@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import type { OrderStatus, PackagingStatus, QcStatus } from '../workflow/statuses';
 import type { DocumentCategory } from '../workflow/documents';
 
+import type { Department } from '../auth/roles';
 import type { QcUpdate } from './qc';
 import type { BillRelease, Container, PackagingUpdate } from './stages';
 
@@ -28,6 +29,7 @@ export type OrderItem = {
   id?: number;
   productId?: number | null;
   productName: string;
+  hsnCode: string | null;
   specification: string | null;
   quantity: string;
   unit: string;
@@ -35,6 +37,28 @@ export type OrderItem = {
   unitPrice?: string;
   lineTotal?: string;
 };
+
+/** A yes/no step on an order (lab reports, loading photos, courier, email, delivery …). */
+export type OrderCheck = {
+  key: 'LAB_REPORTS' | 'LOADING_PHOTOS' | 'DOCS_COURIERED' | 'COURIER_CONFIRMED' | 'DOCS_EMAILED' | 'DOCS_RECEIVED' | 'DELIVERED';
+  label: string;
+  team: Department;
+  /** One of the steps that must all be done before the order can be completed. */
+  delivery: boolean;
+  done: boolean;
+  doneOn: string | null;
+  note: string | null;
+  updatedByName: string | null;
+  updatedAt: string | null;
+  dateLabel: string | null;
+  dateRequired: boolean;
+  noteLabel: string | null;
+  hint: string | null;
+  /** Another step that has to be done first. */
+  waitingFor: string | null;
+  canToggle: boolean;
+};
+export type ChecklistItem = { id: number; label: string; isDone: boolean; doneAt: string | null; doneByName: string | null };
 
 export type OrderDocument = {
   id: number;
@@ -80,14 +104,29 @@ export type OrderDetail = {
     piDate: string;
     currency: string;
     totalValue?: string;
+    shippingCharge?: string;
     advancePercent?: string;
     advanceAmount?: string;
     balanceAmount?: string;
     creditAppliedAmount?: string;
+    receivedAmount?: string;
     closedAt?: string | null;
     closureRemarks?: string | null;
     paymentTerms?: string | null;
+    incoterm: string | null;
+    /** Sea freight is included in this order's incoterm (saved with the order): the shipping charge is required. */
+    freightIncluded: boolean;
+    manufacturingUnit: string | null;
+    destinationCountry: string | null;
+    destinationPort: string | null;
     remarks: string | null;
+    /** Instructions for production, shown to QC and Packaging. */
+    preProductionRemarks: string | null;
+    packagingTypes: string[];
+    reviewRating: number | null;
+    reviewText: string | null;
+    reviewedAt: string | null;
+    reviewedByName: string | null;
     status: OrderStatus;
     statusChangedAt: string;
     qcStatus: QcStatus | null;
@@ -106,6 +145,7 @@ export type OrderDetail = {
     city: string | null;
     state: string | null;
     country: string | null;
+    manufacturingUnit: string | null;
   };
   items: OrderItem[];
   documents: OrderDocument[];
@@ -124,6 +164,15 @@ export type OrderDetail = {
   packagingUpdates: PackagingUpdate[];
   containers: Container[];
   billReleases: BillRelease[];
+  /** Pre-shipment document checklist of this order. */
+  documentChecklist: ChecklistItem[];
+  checks: OrderCheck[];
+  /** Files Sales still has to attach before Accounts can approve the advance (names). */
+  missingAtAdvance: string[];
+  /** An advance is payable and Sales has not recorded the payment yet, so Accounts has nothing to approve. */
+  advanceWaitingForSales: boolean;
+  /** The team that must act next when it is not the owner of the status (worked out by the server); null = the status owner. */
+  nextTeam: Department | null;
   credits: { id: number; amount: string; currency: string; status: 'PENDING' | 'VERIFIED' | 'REJECTED'; remarks: string | null; createdAt: string }[];
   cancellation: { reason: string; statusBefore: OrderStatus; cancelledAt: string; cancelledByName: string } | null;
   closureChecklist: { key: string; label: string; ok: boolean }[] | null;
@@ -140,12 +189,21 @@ export type OrderDetail = {
     canRecordBalance: boolean;
     /** The current stage waits on someone with this user's permissions. */
     yourTurn: boolean;
-    balanceWaitingForLoading: boolean;
+    balanceWaitingForGateIn: boolean;
+    /** Advance / balance payable and shipping charge can be changed while the order is open. */
+    canEditAmounts: boolean;
     canApplyCredit: boolean;
     canUpdatePackaging: boolean;
     canEditContainers: boolean;
+    /** Add / remove containers: until the balance payment is recorded. */
+    canAddContainers: boolean;
     canGateIn: boolean;
     canRelease: boolean;
+    /** BL released and every container gated in: Documentation can move the order on. */
+    canCompleteRelease: boolean;
+    canEditChecklist: boolean;
+    canEditPackagingTypes: boolean;
+    canReview: boolean;
     canClose: boolean;
     canCancel: boolean;
     canManageTracking: boolean;
@@ -157,12 +215,21 @@ export type OrderInput = {
   piNumber: string;
   piDate: string;
   currency: string;
-  advancePercent: number;
-  advanceAmount?: number | null;
+  shippingCharge: number | null;
+  /** Neither is required; they do not have to add up to the total. */
+  advanceAmount: number | null;
+  balanceAmount: number | null;
   paymentTerms: string | null;
+  incoterm: string | null;
+  manufacturingUnit: string | null;
+  destinationCountry: string | null;
+  destinationPort: string | null;
   remarks: string | null;
+  preProductionRemarks: string | null;
+  packagingTypes: string[];
   items: {
     productName: string;
+    hsnCode: string | null;
     specification: string | null;
     quantity: number;
     unit: string;
@@ -274,7 +341,65 @@ export function useRemoveDocument(orderId: number) {
 export function useProductSuggestions() {
   return useQuery({
     queryKey: ['products', 'suggestions'],
-    queryFn: async () => (await api<{ products: { id: number; name: string; unit: string }[] }>('/products/suggestions')).products,
+    queryFn: async () => (await api<{ products: { id: number; name: string; unit: string; hsCode: string | null }[] }>('/products/suggestions')).products,
     staleTime: 30 * 1000,
+  });
+}
+
+/** Dropdown lists MD/Admin manages (Administration → Dropdown lists). Active options only. */
+export type OptionListKey = 'INCOTERM' | 'MANUFACTURING_UNIT' | 'PACKAGING_TYPE' | 'BL_TYPE' | 'SHIPMENT_DOCUMENT';
+const NO_OPTIONS: Record<OptionListKey, string[]> = { INCOTERM: [], MANUFACTURING_UNIT: [], PACKAGING_TYPE: [], BL_TYPE: [], SHIPMENT_DOCUMENT: [] };
+const useOptionsQuery = () =>
+  useQuery({
+    queryKey: ['options'],
+    queryFn: () => api<{ lists: Record<OptionListKey, string[]>; shippingIncoterms: string[] }>('/options'),
+    staleTime: 60 * 1000,
+  });
+export function useOptions() {
+  return useOptionsQuery().data?.lists ?? NO_OPTIONS;
+}
+/**
+ * Incoterms that include sea freight (CIF, DAP, DDP): the shipping charge is required on the order.
+ * It is not included in FOB, where the shipping charge is optional. MD/Admin sets this per incoterm.
+ */
+export function useShippingIncoterms(): string[] {
+  return useOptionsQuery().data?.shippingIncoterms ?? [];
+}
+/** The list's options plus the value already saved (an option hidden later still shows on the record that uses it). */
+export const withSaved = (options: string[], ...saved: (string | null | undefined)[]) => [
+  ...options,
+  ...saved.filter((v): v is string => !!v && !options.includes(v)),
+];
+
+/** Tick or un-tick one step of an order. */
+export function useSetCheck(orderId: number) {
+  const invalidate = useInvalidateOrders();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ key, ...body }: { key: OrderCheck['key']; done: boolean; doneOn?: string | null; note?: string | null }) =>
+      api<OrderDetail>(`/orders/${orderId}/checks/${key}`, { method: 'POST', body: JSON.stringify(body) }),
+    onSuccess: () => {
+      invalidate(orderId);
+      // A step can move the order to another team's list.
+      for (const key of ['documentation', 'accounts', 'admin', 'reports']) qc.invalidateQueries({ queryKey: [key] });
+    },
+  });
+}
+
+export function useSaveAmounts(orderId: number) {
+  const invalidate = useInvalidateOrders();
+  return useMutation({
+    mutationFn: (body: { advanceAmount: number; balanceAmount: number; shippingCharge: number; remarks: string | null }) =>
+      api<OrderDetail>(`/orders/${orderId}/amounts`, { method: 'PATCH', body: JSON.stringify(body) }),
+    onSuccess: () => invalidate(orderId),
+  });
+}
+
+export function useSaveReview(orderId: number) {
+  const invalidate = useInvalidateOrders();
+  return useMutation({
+    mutationFn: (body: { rating: number | null; text: string }) =>
+      api<OrderDetail>(`/orders/${orderId}/review`, { method: 'POST', body: JSON.stringify(body) }),
+    onSuccess: () => invalidate(orderId),
   });
 }

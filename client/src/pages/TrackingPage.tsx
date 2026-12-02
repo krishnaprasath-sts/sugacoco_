@@ -4,8 +4,6 @@ import { Alert, Box, Card, CardContent, Chip, Divider, Skeleton, Stack, Typograp
 import CheckCircle from '@mui/icons-material/CheckCircle';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
 import Autorenew from '@mui/icons-material/Autorenew';
-import EmailOutlined from '@mui/icons-material/EmailOutlined';
-import PhoneOutlined from '@mui/icons-material/PhoneOutlined';
 import { usePublicTracking } from '../api/stages';
 import { formatDate, formatDateTime } from '../lib/format';
 import { formError } from '../lib/formErrors';
@@ -70,8 +68,23 @@ export default function TrackingPage() {
               </CardContent>
             </Card>
 
+            {/* Product details first, then progress. Read-only: no prices, no internal notes, no contact block. */}
+            <Card>
+              <CardContent>
+                <Typography variant="subtitle1" sx={{ mb: 1.5 }}>Product details</Typography>
+                <Stack spacing={1}>
+                  {o.products.map((p, i) => (
+                    <Stack key={i} direction="row" sx={{ justifyContent: 'space-between', gap: 2 }}>
+                      <Typography>{p.name}</Typography>
+                      <Typography sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{Number(p.quantity).toLocaleString()} {p.unit}</Typography>
+                    </Stack>
+                  ))}
+                </Stack>
+              </CardContent>
+            </Card>
+
             {o.cancelled ? (
-              <Alert severity="warning">This order has been cancelled. Please contact us if you have questions.</Alert>
+              <Alert severity="warning">This order has been cancelled.</Alert>
             ) : (
               <Card>
                 <CardContent>
@@ -100,41 +113,6 @@ export default function TrackingPage() {
               </Card>
             )}
 
-            <Card>
-              <CardContent>
-                <Typography variant="subtitle1" sx={{ mb: 1.5 }}>Products</Typography>
-                <Stack spacing={1}>
-                  {o.products.map((p, i) => (
-                    <Stack key={i} direction="row" sx={{ justifyContent: 'space-between', gap: 2 }}>
-                      <Typography>{p.name}</Typography>
-                      <Typography sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{Number(p.quantity).toLocaleString()} {p.unit}</Typography>
-                    </Stack>
-                  ))}
-                </Stack>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardContent>
-                <Typography variant="subtitle1" sx={{ mb: 1 }}>Questions about your order?</Typography>
-                <Typography sx={{ color: 'text.secondary', mb: 1 }}>Contact {data.company.name}.</Typography>
-                <Stack spacing={0.75}>
-                  {data.company.supportEmail && (
-                    <Typography component="a" href={`mailto:${data.company.supportEmail}`} sx={{ display: 'inline-flex', gap: 1, alignItems: 'center', color: 'primary.main' }}>
-                      <EmailOutlined fontSize="small" /> {data.company.supportEmail}
-                    </Typography>
-                  )}
-                  {data.company.supportPhone && (
-                    <Typography component="a" href={`tel:${data.company.supportPhone.replace(/\s/g, '')}`} sx={{ display: 'inline-flex', gap: 1, alignItems: 'center', color: 'primary.main' }}>
-                      <PhoneOutlined fontSize="small" /> {data.company.supportPhone}
-                    </Typography>
-                  )}
-                  {/* {!data.company.supportEmail && !data.company.supportPhone && (
-                    <Typography variant="body2" sx={{ color: 'text.secondary' }}>Please reply to the message that shared this link.</Typography>
-                  )} */}
-                </Stack>
-              </CardContent>
-            </Card>
           </Stack>
         )}
       </Box>

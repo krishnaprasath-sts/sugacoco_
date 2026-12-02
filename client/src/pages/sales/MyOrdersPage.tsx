@@ -20,14 +20,15 @@ import OrdersTable from '../orders/OrdersTable';
 export const SALES_FILTERS: Record<string, { label: string; statuses: OrderStatus[] }> = {
   all: { label: 'All statuses', statuses: [] },
   action: { label: 'Needs my action (rejected)', statuses: ['ADVANCE_REJECTED', 'BALANCE_REJECTED'] },
-  loading: { label: 'Loading · balance due next', statuses: ['DOCUMENTATION_IN_PROGRESS'] },
+  loading: { label: 'Loading & gate-in · balance due next', statuses: ['DOCUMENTATION_IN_PROGRESS'] },
   accounts: { label: 'With Accounts', statuses: ['AWAITING_ADVANCE_VERIFICATION', 'AWAITING_BALANCE_VERIFICATION', 'AWAITING_FINAL_VERIFICATION'] },
   production: {
     label: 'Production & packaging',
     statuses: ['AWAITING_QC', 'QC_IN_PROGRESS', 'WAITING_FOR_MATERIALS', 'AWAITING_QUALITY_CHECK', 'AWAITING_PACKAGING', 'PACKAGING_IN_PROGRESS', 'PACKAGING_ON_HOLD', 'PACKAGING_ISSUE'],
   },
   shipping: { label: 'Shipping & documents', statuses: ['READY_FOR_DOCUMENTATION', 'DOCUMENTATION_IN_PROGRESS', 'AWAITING_DOCUMENT_RELEASE'] },
-  closed: { label: 'Closed', statuses: ['CLOSED'] },
+  delivery: { label: 'Shipped · awaiting delivery', statuses: ['AWAITING_DELIVERY'] },
+  closed: { label: 'Completed', statuses: ['CLOSED'] },
   cancelled: { label: 'Cancelled', statuses: ['CANCELLED'] },
 };
 
