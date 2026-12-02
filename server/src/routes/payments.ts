@@ -2,13 +2,14 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
+import type { PoolConnection } from 'mysql2/promise';
 import { pool, withTransaction } from '../db/pool.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error.js';
 import { parse } from '../middleware/validate.js';
 import { audit } from '../services/audit.js';
 import { changeStatus, lockOrder } from '../services/workflow.js';
-import { sameAmount, toDecimal } from '../lib/money.js';
+import { toDecimal } from '../lib/money.js';
 import { amount, optionalDate } from '../lib/validation.js';
 import type { OrderStatus } from '../workflow/statuses.js';
 
@@ -25,6 +26,18 @@ const FLOW: Record<PaymentType, { waiting: OrderStatus; approved: OrderStatus; r
 
 const optionalText = (max: number) =>
   z.string().trim().max(max).optional().nullable().transform((v) => (v ? v : null));
+
+/** Files that must be attached before the advance is approved: PI and Quotation, and the SWIFT copy when a payment was recorded. */
+export async function missingAtAdvance(conn: PoolConnection, orderId: number, withVoucher: boolean) {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT DISTINCT category FROM order_documents WHERE order_id = ? AND deleted_at IS NULL AND category IN ('PI', 'QUOTATION', 'ADVANCE_VOUCHER')`,
+    [orderId],
+  );
+  const has = new Set(rows.map((r) => String(r.category)));
+  return [!has.has('PI') && 'PI', !has.has('QUOTATION') && 'Quotation', withVoucher && !has.has('ADVANCE_VOUCHER') && 'SWIFT copy'].filter(
+    (v): v is string => !!v,
+  );
+}
 
 const verifySchema = z.object({
   decision: z.enum(['APPROVED', 'REJECTED'], { error: 'Choose approve or reject' }),
@@ -52,22 +65,16 @@ paymentsRouter.post('/:id/verify', async (req, res) => {
       throw new HttpError(409, `This order is not waiting for ${flow.label.toLowerCase()} payment verification`);
     }
 
-    // Approving needs the amount actually seen in the bank; a difference from the amount due needs a reason.
-    const [[due]] = await conn.query<RowDataPacket[]>(
-      'SELECT advance_amount, balance_amount FROM orders WHERE id = ?',
-      [payment.order_id],
-    );
-    const amountDue = Number(payment.payment_type === 'ADVANCE' ? due.advance_amount : due.balance_amount);
+    // Approving needs the amount actually seen in the bank. It may differ from the amount first agreed
+    // (change request A3): Accounts enters what was really received, no explanation is forced.
     const fields: Record<string, string> = {};
     if (body.decision === 'REJECTED' && !body.remarks) fields.remarks = 'Give the reason so Sales can follow up with the customer';
-    if (body.decision === 'APPROVED') {
-      if (body.amountReceived == null) fields.amountReceived = 'Enter the amount credited in the company bank';
-      else if (!sameAmount(body.amountReceived, amountDue) && !body.remarks) {
-        fields.remarks = `The bank amount differs from the amount due (${toDecimal(amountDue)}). Explain why you are approving.`;
-      }
-    }
+    if (body.decision === 'APPROVED' && body.amountReceived == null) fields.amountReceived = 'Enter the amount credited in the company bank';
     if (Object.keys(fields).length) throw new HttpError(400, 'Please check the highlighted fields', { fields });
     if (payment.payment_type === 'ADVANCE' && body.decision === 'APPROVED') {
+      // PI, Quotation and the SWIFT copy must be on the order before it can go to production (S5, S7).
+      const missing = await missingAtAdvance(conn, payment.order_id, true);
+      if (missing.length) throw new HttpError(409, `Sales must attach these first: ${missing.join(', ')}.`);
       const [[pendingCredit]] = await conn.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS n FROM customer_credits WHERE applied_order_id = ? AND entry_type = 'APPLIED' AND status = 'PENDING'`,
         [payment.order_id],

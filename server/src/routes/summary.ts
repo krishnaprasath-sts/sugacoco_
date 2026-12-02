@@ -68,15 +68,15 @@ summaryRouter.get('/money', async (_req, res) => {
   );
   for (const r of pending) set(r.currency, r.type === 'ADVANCE' ? 'pendingAdvance' : 'pendingBalance', r.amount, r.n);
 
-  // Still to collect on open orders = total − credit used − received. Split by where the order is.
+  // Still to collect on open orders = amount payable (advance + balance) − received. Split by where the order is.
   const [due] = await pool.query<RowDataPacket[]>(
     `SELECT o.currency,
-       COALESCE(SUM(GREATEST(o.total_value - o.credit_applied_amount - o.received_amount, 0)), 0) AS outstanding,
-       COUNT(CASE WHEN o.total_value - o.credit_applied_amount - o.received_amount > 0.005 THEN 1 END) AS outstandingOrders,
+       COALESCE(SUM(GREATEST(o.advance_amount + o.balance_amount - o.received_amount, 0)), 0) AS outstanding,
+       COUNT(CASE WHEN o.advance_amount + o.balance_amount - o.received_amount > 0.005 THEN 1 END) AS outstandingOrders,
        COALESCE(SUM(CASE WHEN o.status IN ('DOCUMENTATION_IN_PROGRESS','AWAITING_BALANCE_VERIFICATION','BALANCE_REJECTED')
-                         THEN GREATEST(o.total_value - o.credit_applied_amount - o.received_amount, 0) END), 0) AS balanceDue,
+                         THEN GREATEST(o.advance_amount + o.balance_amount - o.received_amount, 0) END), 0) AS balanceDue,
        COUNT(CASE WHEN o.status IN ('DOCUMENTATION_IN_PROGRESS','AWAITING_BALANCE_VERIFICATION','BALANCE_REJECTED')
-                   AND o.total_value - o.credit_applied_amount - o.received_amount > 0.005 THEN 1 END) AS balanceDueOrders
+                   AND o.advance_amount + o.balance_amount - o.received_amount > 0.005 THEN 1 END) AS balanceDueOrders
      FROM orders o
      WHERE o.status NOT IN ('CANCELLED','CLOSED')
      GROUP BY o.currency`,

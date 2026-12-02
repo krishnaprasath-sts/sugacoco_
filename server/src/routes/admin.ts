@@ -1,7 +1,7 @@
 /** MD/Admin: overview, pending actions, cancellations. Read-only apart from cancelling (in orders route). */
 import { Router } from 'express';
 import type { RowDataPacket } from 'mysql2';
-import { RECEIVED } from '../services/received.js';
+import { PAYABLE, RECEIVED } from '../services/received.js';
 import { pool } from '../db/pool.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { stripPricing } from '../services/orders.js';
@@ -19,13 +19,13 @@ adminRouter.get('/summary', async (req, res) => {
     if (owner) pendingByDept[owner] = (pendingByDept[owner] ?? 0) + (n ?? 0);
   }
   // Open orders only (not cancelled / closed), same rule as the money cards (/api/summary/money):
-  // still to collect per order = total − credit used − received, never below zero.
+  // still to collect per order = amount payable (advance + balance) − received, never below zero.
   const [money] = await pool.query<RowDataPacket[]>(
     `SELECT o.currency,
             COUNT(*) AS orders,
             SUM(o.total_value - o.credit_applied_amount) AS totalValue,
-            SUM(LEAST(${RECEIVED}, o.total_value - o.credit_applied_amount)) AS received,
-            SUM(GREATEST(o.total_value - o.credit_applied_amount - ${RECEIVED}, 0)) AS outstanding
+            SUM(LEAST(${RECEIVED}, ${PAYABLE})) AS received,
+            SUM(GREATEST(${PAYABLE} - ${RECEIVED}, 0)) AS outstanding
      FROM orders o
      WHERE o.status NOT IN ('CANCELLED','CLOSED')
      GROUP BY o.currency`,

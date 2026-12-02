@@ -6,15 +6,18 @@ import {
   Button,
   Card,
   CardContent,
+  Checkbox,
   Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   Grid,
   IconButton,
   MenuItem,
   Stack,
+  Switch,
   TextField,
   Tooltip,
   Typography,
@@ -29,7 +32,8 @@ import LinkOutlined from '@mui/icons-material/LinkOutlined';
 import AutorenewOutlined from '@mui/icons-material/AutorenewOutlined';
 import LinkOffOutlined from '@mui/icons-material/LinkOffOutlined';
 import BlockOutlined from '@mui/icons-material/BlockOutlined';
-import type { OrderDetail } from '../../api/orders';
+import { useOptions, withSaved, type OrderDetail } from '../../api/orders';
+import { StepRow } from './FlowCards';
 import {
   ISSUE_LABEL,
   useApplyCredit,
@@ -59,8 +63,6 @@ import { useConfirm, useToast } from '../../components/useToast';
 import { apiUrl } from '../../lib/api';
 
 const actionCardSx = { border: '2px solid', borderColor: 'primary.main' } as const;
-/** Stages where Documentation can still add containers or change booking/loading details. */
-const BOOKING_STAGES = ['READY_FOR_DOCUMENTATION', 'DOCUMENTATION_IN_PROGRESS'];
 const today = () => new Date().toLocaleDateString('en-CA');
 const orNull = (v: string) => (v.trim() ? v.trim() : null);
 
@@ -99,6 +101,9 @@ export function PackagingUpdateCard({ detail }: { detail: OrderDetail }) {
     remarks: '',
   });
   const [confirm, setConfirm] = useState(false);
+  // Type of packaging: the same field Sales fills on the order; Packaging confirms or corrects it here.
+  const [types, setTypes] = useState<string[]>(order.packagingTypes);
+  const typeOptions = withSaved(useOptions().PACKAGING_TYPE, ...order.packagingTypes);
   const save = useSavePackaging(order.id);
   const toast = useToast();
   const errors = fieldErrors(save.error);
@@ -118,6 +123,7 @@ export function PackagingUpdateCard({ detail }: { detail: OrderDetail }) {
         issueType: v.packagingStatus === 'ISSUE' ? v.issueType || null : null,
         issueReason: orNull(v.issueReason),
         remarks: orNull(v.remarks),
+        packagingTypes: types,
       },
       {
         onSuccess: () => {
@@ -135,7 +141,7 @@ export function PackagingUpdateCard({ detail }: { detail: OrderDetail }) {
       <CardContent>
         <Typography variant="subtitle1">Packaging update</Typography>
         <Typography variant="body2" sx={{ color: 'text.secondary', mb: 2 }}>
-          Upload packaging photos in Documents.
+          Upload packaging photos in Documents. Sales can see them.
         </Typography>
         {formError(save.error) && (
           <Alert severity="error" sx={{ mb: 2 }}>
@@ -143,6 +149,25 @@ export function PackagingUpdateCard({ detail }: { detail: OrderDetail }) {
           </Alert>
         )}
         <Stack spacing={2}>
+          <Box>
+            <Typography variant="body2" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+              Type of packaging
+            </Typography>
+            <Stack direction="row" sx={{ flexWrap: 'wrap', columnGap: 1.5 }}>
+              {typeOptions.map((o) => (
+                <FormControlLabel
+                  key={o}
+                  label={o}
+                  control={<Checkbox size="small" checked={types.includes(o)} onChange={(e) => setTypes((list) => (e.target.checked ? [...list, o] : list.filter((x) => x !== o)))} />}
+                />
+              ))}
+            </Stack>
+            {errors.packagingTypes ? (
+              <Typography variant="body2" sx={{ color: 'error.main' }}>{errors.packagingTypes}</Typography>
+            ) : (
+              !typeOptions.length && <Typography variant="body2" sx={{ color: 'text.secondary' }}>MD/Admin adds the packaging types under Dropdown lists.</Typography>
+            )}
+          </Box>
           <TextField select label="Packaging status" value={v.packagingStatus} onChange={set('packagingStatus')} error={!!errors.packagingStatus} helperText={errors.packagingStatus}>
             <MenuItem value="IN_PROGRESS">In progress</MenuItem>
             <MenuItem value="ON_HOLD">On hold</MenuItem>
@@ -255,9 +280,9 @@ function ContainerDialog({ detail, container, onClose }: { detail: OrderDetail; 
   const toast = useToast();
   const errors = fieldErrors(save.error);
   const canGateIn = detail.permissions.canGateIn;
-  // Booking/loading details are fixed once the balance is recorded; then only gate-in, transport and remarks change.
-  const bookingOpen = BOOKING_STAGES.includes(detail.order.status);
-  const LATE_FIELDS: (keyof ContainerInput)[] = ['gateInDate', 'transportDetails', 'remarks'];
+  // The container stays editable after production and after the balance is recorded. From then on the
+  // container no., loading date and gate-in date can be corrected but not removed.
+  const bookingOpen = detail.permissions.canAddContainers;
   const f = (k: keyof ContainerInput, label: string, extra: Partial<React.ComponentProps<typeof TextField>> = {}) => (
     <TextField
       label={label}
@@ -266,15 +291,12 @@ function ContainerDialog({ detail, container, onClose }: { detail: OrderDetail; 
       error={!!errors[k]}
       helperText={errors[k] ?? extra.helperText}
       {...extra}
-      disabled={extra.disabled || (!bookingOpen && !LATE_FIELDS.includes(k))}
     />
   );
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    // Send only what may change at this stage (server merges partial updates).
-    const keys = bookingOpen ? Object.keys(v) : LATE_FIELDS;
-    const body = Object.fromEntries(keys.map((k) => [k, orNull(v[k as keyof ContainerInput])])) as unknown as ContainerInput;
+    const body = Object.fromEntries(Object.keys(v).map((k) => [k, orNull(v[k as keyof ContainerInput])])) as unknown as ContainerInput;
     save.mutate({ ...body, id: container?.id }, { onSuccess: () => { toast(container ? 'Container updated' : 'Container added'); onClose(); } });
   }
 
@@ -285,7 +307,7 @@ function ContainerDialog({ detail, container, onClose }: { detail: OrderDetail; 
         {formError(save.error) && <Alert severity="error" sx={{ mb: 2 }}>{formError(save.error)}</Alert>}
         {!bookingOpen && (
           <Alert severity="info" sx={{ mb: 2 }}>
-            Booking and loading details are locked after the balance payment is recorded. You can update gate-in, transport and remarks.
+            The balance payment is recorded, so the container no., loading date and gate-in date can be corrected but not removed.
           </Alert>
         )}
         <Grid container spacing={2} sx={{ pt: 1 }}>
@@ -303,7 +325,7 @@ function ContainerDialog({ detail, container, onClose }: { detail: OrderDetail; 
             {f('gateInDate', 'Port / gate-in date', {
               type: 'date',
               disabled: !canGateIn,
-              helperText: canGateIn ? undefined : 'Available after Accounts approves the balance payment',
+              helperText: canGateIn ? 'Gate-in comes before the balance payment' : 'Available once packaging is completed',
             })}
           </Grid>
           <Grid size={12}>{f('transportDetails', 'Transport / logistics details', { multiline: true, minRows: 2 })}</Grid>
@@ -325,7 +347,8 @@ export function ContainersCard({ detail }: { detail: OrderDetail }) {
   const remove = useDeleteContainer(detail.order.id);
   const toast = useToast();
   const loadingImages = detail.documents.filter((d) => d.category === 'LOADING_IMAGE' || d.category === 'CONTAINER_IMAGE');
-  const bookingOpen = permissions.canEditContainers && BOOKING_STAGES.includes(detail.order.status);
+  const bookingOpen = permissions.canAddContainers;
+  const photos = detail.checks.find((c) => c.key === 'LOADING_PHOTOS');
   if (!containers.length && !permissions.canEditContainers) return null;
 
   return (
@@ -337,7 +360,11 @@ export function ContainersCard({ detail }: { detail: OrderDetail }) {
             <Button startIcon={<AddOutlined />} onClick={() => setEditing('new')} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>Add container</Button>
           )}
         </Stack>
-        {!containers.length && <Typography sx={{ color: 'text.secondary' }}>No container booked yet.</Typography>}
+        {!containers.length && (
+          <Typography sx={{ color: 'text.secondary' }}>
+            No container booked yet.{bookingOpen ? ' Booking can be done while production is going on.' : ''}
+          </Typography>
+        )}
         <Stack spacing={1.5}>
           {containers.map((c) => (
             <Box key={c.id} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: '14px', p: 1.75 }}>
@@ -373,12 +400,12 @@ export function ContainersCard({ detail }: { detail: OrderDetail }) {
               {c.transportDetails && <Typography variant="body2" sx={{ mt: 0.5 }}>{c.transportDetails}</Typography>}
               {c.remarks && <Typography variant="body2" sx={{ mt: 0.5 }}>Remarks: {c.remarks}</Typography>}
               {/* The next thing to fill in for this container, as a button instead of only the edit icon. */}
-              {bookingOpen && !c.loadingDate && (
+              {permissions.canGateIn && !c.loadingDate && (
                 <Button size="small" variant="outlined" startIcon={<EditOutlined />} onClick={() => setEditing(c)} sx={{ mt: 1.25 }}>
                   Add loading date
                 </Button>
               )}
-              {permissions.canGateIn && !c.gateInDate && (
+              {permissions.canGateIn && c.loadingDate && !c.gateInDate && (
                 <Button size="small" variant="contained" startIcon={<EditOutlined />} onClick={() => setEditing(c)} sx={{ mt: 1.25 }}>
                   Add gate-in date
                 </Button>
@@ -386,10 +413,16 @@ export function ContainersCard({ detail }: { detail: OrderDetail }) {
             </Box>
           ))}
         </Stack>
-        {loadingImages.length > 0 && (
-          <Typography variant="body2" sx={{ color: 'text.secondary', mt: 1.5 }}>
-            {loadingImages.length} container / loading image{loadingImages.length > 1 ? 's' : ''} from QC in Documents.
-          </Typography>
+        {/* Loading photos: uploaded in Documents, then marked as done here. */}
+        {photos && (photos.canToggle || photos.done || loadingImages.length > 0) && (
+          <Box sx={{ mt: 1.5, pt: 0.5, borderTop: '1px solid', borderColor: 'divider' }}>
+            <StepRow detail={detail} check={photos} />
+            <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+              {loadingImages.length
+                ? `${loadingImages.length} container / loading photo${loadingImages.length > 1 ? 's' : ''} in Documents.`
+                : 'Upload the loading photos in Documents as “Loading image”.'}
+            </Typography>
+          </Box>
         )}
       </CardContent>
       {editing && <ContainerDialog detail={detail} container={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
@@ -402,6 +435,7 @@ export function ContainersCard({ detail }: { detail: OrderDetail }) {
 function ReleaseDialog({ detail, release, onClose }: { detail: OrderDetail; release: BillRelease | null; onClose: () => void }) {
   const [v, setV] = useState({
     documentType: release?.documentType ?? 'Bill of Lading',
+    blType: release?.blType ?? '',
     documentReference: release?.documentReference ?? '',
     documentId: release?.documentId ? String(release.documentId) : '',
     releaseStatus: release?.releaseStatus ?? 'RELEASED',
@@ -411,6 +445,7 @@ function ReleaseDialog({ detail, release, onClose }: { detail: OrderDetail; rele
   const save = useSaveRelease(detail.order.id);
   const toast = useToast();
   const errors = fieldErrors(save.error);
+  const blTypes = withSaved(useOptions().BL_TYPE, release?.blType);
   const files = detail.documents.filter((d) => ['SHIPPING_DOC', 'LOADING_BILL', 'OTHER'].includes(d.category));
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
 
@@ -420,6 +455,7 @@ function ReleaseDialog({ detail, release, onClose }: { detail: OrderDetail; rele
       {
         id: release?.id,
         documentType: v.documentType.trim(),
+        blType: orNull(v.blType),
         documentReference: orNull(v.documentReference),
         documentId: v.documentId ? Number(v.documentId) : null,
         releaseStatus: v.releaseStatus as 'PENDING' | 'RELEASED',
@@ -432,7 +468,7 @@ function ReleaseDialog({ detail, release, onClose }: { detail: OrderDetail; rele
 
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="sm" slotProps={{ paper: { component: 'form', onSubmit, noValidate: true } as object }}>
-      <DialogTitle>{release ? 'Edit document release' : 'Record document release'}</DialogTitle>
+      <DialogTitle>{release ? 'Edit BL / document release' : 'Record BL / document release'}</DialogTitle>
       <DialogContent>
         {formError(save.error) && <Alert severity="error" sx={{ mb: 2 }}>{formError(save.error)}</Alert>}
         <Grid container spacing={2} sx={{ pt: 1 }}>
@@ -440,7 +476,17 @@ function ReleaseDialog({ detail, release, onClose }: { detail: OrderDetail; rele
             <TextField label="Document type" required value={v.documentType} onChange={set('documentType')} error={!!errors.documentType} helperText={errors.documentType ?? 'e.g. Bill of Lading, Loading Bill, Invoice'} />
           </Grid>
           <Grid size={{ xs: 12, sm: 6 }}>
-            <TextField label="Document reference" value={v.documentReference} onChange={set('documentReference')} />
+            <TextField select label="BL type" value={v.blType} onChange={set('blType')} error={!!errors.blType} helperText={errors.blType}>
+              <MenuItem value="">Not set</MenuItem>
+              {blTypes.map((t) => (
+                <MenuItem key={t} value={t}>
+                  {t}
+                </MenuItem>
+              ))}
+            </TextField>
+          </Grid>
+          <Grid size={12}>
+            <TextField label="Document reference / BL no." value={v.documentReference} onChange={set('documentReference')} />
           </Grid>
           <Grid size={12}>
             <TextField select label="Uploaded file" value={v.documentId} onChange={set('documentId')} error={!!errors.documentId} helperText={errors.documentId ?? (files.length ? undefined : 'Upload the document in Documents first if you want to link it')}>
@@ -483,18 +529,21 @@ export function BillReleaseCard({ detail }: { detail: OrderDetail }) {
   if (!billReleases.length && !permissions.canRelease) return null;
   const allGated = containers.length > 0 && containers.every((c) => c.containerNo && c.loadingDate && c.gateInDate);
   const released = billReleases.some((b) => b.releaseStatus === 'RELEASED');
+  // The BL is released while the order waits for it; afterwards the records can still be corrected.
+  const atRelease = permissions.canRelease && detail.order.status === 'AWAITING_DOCUMENT_RELEASE';
 
   return (
-    <Card sx={permissions.canRelease ? actionCardSx : undefined}>
+    <Card sx={atRelease ? actionCardSx : undefined}>
       <CardContent>
         <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
-          <Typography variant="subtitle1">Document release</Typography>
+          <Typography variant="subtitle1">BL / document release</Typography>
         </Stack>
         {!billReleases.length && <Typography sx={{ color: 'text.secondary' }}>Nothing released yet.</Typography>}
         <Stack spacing={1.25}>
           {billReleases.map((b) => (
             <Stack key={b.id} direction="row" spacing={1} sx={{ alignItems: 'center', border: '1px solid', borderColor: 'divider', borderRadius: '14px', p: 1.5, flexWrap: 'wrap', rowGap: 0.5 }}>
               <Typography sx={{ fontWeight: 600 }}>{b.documentType}</Typography>
+              {b.blType && <Chip size="small" variant="outlined" label={b.blType} />}
               {b.documentReference && <Typography variant="body2" sx={{ color: 'text.secondary' }}>Ref {b.documentReference}</Typography>}
               <Chip size="small" variant="outlined" color={b.releaseStatus === 'RELEASED' ? 'success' : 'warning'} label={b.releaseStatus === 'RELEASED' ? `Released ${formatDate(b.releaseDate)}` : 'Pending'} />
               {b.documentId && (
@@ -509,10 +558,12 @@ export function BillReleaseCard({ detail }: { detail: OrderDetail }) {
           ))}
         </Stack>
         {permissions.canRelease && (
+          <Button variant="outlined" fullWidth startIcon={<AddOutlined />} onClick={() => setEditing('new')} sx={{ mt: 1.5 }}>
+            Record release
+          </Button>
+        )}
+        {atRelease && (
           <>
-            <Button variant="outlined" fullWidth startIcon={<AddOutlined />} onClick={() => setEditing('new')} sx={{ mt: 1.5 }}>
-              Record release
-            </Button>
             <Stack spacing={0.5} sx={{ mt: 2 }}>
               <CheckRow ok={allGated} label="All containers loaded with gate-in date" />
               {!allGated && (
@@ -524,10 +575,10 @@ export function BillReleaseCard({ detail }: { detail: OrderDetail }) {
                   Add gate-in dates in Containers
                 </Button>
               )}
-              <CheckRow ok={released} label="At least one document released" />
+              <CheckRow ok={released} label="Bill of Lading released" />
             </Stack>
-            <Button variant="contained" fullWidth sx={{ mt: 2 }} disabled={!allGated || !released} onClick={() => setConfirm(true)}>
-              Mark documentation complete
+            <Button variant="contained" fullWidth sx={{ mt: 2 }} disabled={!permissions.canCompleteRelease} onClick={() => setConfirm(true)}>
+              BL released: move to courier & delivery
             </Button>
           </>
         )}
@@ -535,18 +586,20 @@ export function BillReleaseCard({ detail }: { detail: OrderDetail }) {
       {editing && <ReleaseDialog detail={detail} release={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
       <ConfirmDialog
         open={confirm}
-        title="Complete documentation?"
-        confirm="Yes, complete"
+        title="Bill of Lading released?"
+        confirm="Yes, move on"
         loading={complete.isPending}
         onClose={() => setConfirm(false)}
         onConfirm={() =>
           complete.mutate({}, {
-            onSuccess: () => { setConfirm(false); toast('Sent to Accounts for final verification'); },
-            onError: (e) => { setConfirm(false); toast(formError(e) ?? 'Could not complete', 'error'); },
+            onSuccess: () => { setConfirm(false); toast('BL released. The order stays open for courier and delivery.'); },
+            onError: (e) => { setConfirm(false); toast(formError(e) ?? 'Could not move on', 'error'); },
           })
         }
       >
-        <Typography>The order goes to Accounts for final verification and closure.</Typography>
+        <Typography>
+          The order is not closed. Next: courier the documents and email them to the consignee. It stays open until the customer has collected the shipment.
+        </Typography>
       </ConfirmDialog>
     </Card>
   );
@@ -561,8 +614,12 @@ function CheckRow({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-// ═════════════ Accounts: final verification ═════════════
+// ═════════════ Completion (after delivery) ═════════════
 
+/**
+ * What is still open before the order can be completed, and the Completion toggle. The toggle is enabled only
+ * after the customer has collected the shipment and every step is confirmed; it closes the order (read-only).
+ */
 export function ClosureCard({ detail }: { detail: OrderDetail }) {
   const { closureChecklist, permissions } = detail;
   const [remarks, setRemarks] = useState('');
@@ -571,37 +628,41 @@ export function ClosureCard({ detail }: { detail: OrderDetail }) {
   const toast = useToast();
   if (!closureChecklist) return null;
   const ready = closureChecklist.every((c) => c.ok);
+  const left = closureChecklist.filter((c) => !c.ok).length;
 
   return (
     <Card sx={permissions.canClose ? actionCardSx : undefined}>
       <CardContent>
-        <Typography variant="subtitle1" sx={{ mb: 1.5 }}>Final verification</Typography>
+        <Typography variant="subtitle1">Completion</Typography>
+        <Typography variant="body2" sx={{ color: 'text.secondary', mb: 1.5 }}>
+          {ready ? 'Everything is done. Accounts can complete the order.' : `The order stays open until all of these are done. ${left} left.`}
+        </Typography>
         <Stack spacing={0.75}>
           {closureChecklist.map((c) => <CheckRow key={c.key} ok={c.ok} label={c.label} />)}
         </Stack>
-        {permissions.canClose && (
-          <>
-            <TextField label="Closure remarks" multiline minRows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} sx={{ mt: 2 }} />
-            <Button variant="contained" fullWidth sx={{ mt: 2 }} disabled={!ready} onClick={() => setConfirm(true)}>
-              Verify & close order
-            </Button>
-          </>
+        {(permissions.canClose || ready) && (
+          <FormControlLabel
+            sx={{ mt: 1.5 }}
+            control={<Switch checked={false} disabled={!permissions.canClose || !ready} onChange={() => setConfirm(true)} />}
+            label={<Typography sx={{ fontWeight: 600 }}>Order completed</Typography>}
+          />
         )}
+        {permissions.canClose && <TextField label="Completion remarks" multiline minRows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} sx={{ mt: 1 }} />}
       </CardContent>
       <ConfirmDialog
         open={confirm}
-        title="Close this order?"
-        confirm="Yes, close"
+        title="Complete this order?"
+        confirm="Yes, complete"
         loading={close.isPending}
         onClose={() => setConfirm(false)}
         onConfirm={() =>
           close.mutate({ remarks: orNull(remarks) }, {
-            onSuccess: () => { setConfirm(false); toast('Order closed'); },
-            onError: (e) => { setConfirm(false); toast(formError(e) ?? 'Could not close', 'error'); },
+            onSuccess: () => { setConfirm(false); toast('Order completed and closed'); },
+            onError: (e) => { setConfirm(false); toast(formError(e) ?? 'Could not complete', 'error'); },
           })
         }
       >
-        <Typography>A closed order is read-only for everyone.</Typography>
+        <Typography>The order closes and becomes read-only for everyone. Sales can still add the review.</Typography>
       </ConfirmDialog>
     </Card>
   );
@@ -796,7 +857,7 @@ export function ConfirmNoPaymentCard({ detail }: { detail: OrderDetail }) {
         <Typography variant="subtitle1">{isAdvance ? 'No advance due' : 'No balance due'}</Typography>
         <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5 }}>
           {isAdvance
-            ? 'This order has 0% advance, so there is no advance payment to verify.'
+            ? 'No advance is payable on this order, so there is no advance payment to verify.'
             : `The balance receivable is ${formatMoneyWhole(0, detail.order.currency)} (fully covered by advance or customer credit), so there is no balance payment to verify.`}
         </Typography>
         {formError(run.error) && <Alert severity="error" sx={{ mt: 1.5 }}>{formError(run.error)}</Alert>}
@@ -812,12 +873,12 @@ export function ConfirmNoPaymentCard({ detail }: { detail: OrderDetail }) {
         onClose={() => setConfirm(false)}
         onConfirm={() =>
           run.mutate({ type }, {
-            onSuccess: () => { setConfirm(false); toast(isAdvance ? 'Order sent to QC' : 'Order sent to document release'); },
+            onSuccess: () => { setConfirm(false); toast(isAdvance ? 'Order sent to QC' : 'Order sent to BL release'); },
             onError: () => setConfirm(false),
           })
         }
       >
-        <Typography>{isAdvance ? 'The order moves to QC / Production.' : 'Documentation can now record gate-in and release documents.'}</Typography>
+        <Typography>{isAdvance ? 'The order moves to QC / Production.' : 'Documentation can now release the Bill of Lading.'}</Typography>
       </ConfirmDialog>
     </Card>
   );

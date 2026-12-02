@@ -77,7 +77,7 @@ export default function ProductsPage() {
       />
       <TextField
         size="small"
-        placeholder="Search product or HS code"
+        placeholder="Search product or HSN code"
         value={search}
         onChange={(e) => setSearch(e.target.value)}
         sx={{ mb: 2, maxWidth: { md: 360 } }}
@@ -110,7 +110,7 @@ export default function ProductsPage() {
                 ),
               },
               { label: 'Default unit', render: (p) => p.defaultUnit, nowrap: true },
-              { label: 'HS code', render: (p) => p.hsCode ?? '—', nowrap: true },
+              { label: 'HSN code', render: (p) => p.hsCode ?? '—', nowrap: true },
               { label: 'Used on', render: (p) => `${p.orderCount} order${p.orderCount === 1 ? '' : 's'}`, nowrap: true },
               {
                 label: 'Available',
@@ -176,7 +176,7 @@ export default function ProductsPage() {
             <EmptyState
               icon={<CategoryOutlined />}
               title={search ? 'No matching products' : 'No products yet'}
-              text={search ? 'Try another name or HS code.' : 'Add the products you sell so Sales can pick them on orders.'}
+              text={search ? 'Try another name or HSN code.' : 'Add the products you sell so Sales can pick them on orders.'}
             />
           )}
         </Card>

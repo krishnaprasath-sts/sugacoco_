@@ -63,7 +63,7 @@ export default function ProductFormDialog({ product, onClose, onSaved }: Props) 
               </MenuItem>
             ))}
           </TextField>
-          <TextField label="HS code" value={hsCode} onChange={(e) => setHsCode(e.target.value)} error={!!errors.hsCode} helperText={errors.hsCode ?? 'Optional'} />
+          <TextField label="HSN code" value={hsCode} onChange={(e) => setHsCode(e.target.value)} error={!!errors.hsCode} helperText={errors.hsCode ?? 'Optional'} />
           <TextField
             label="Notes"
             multiline

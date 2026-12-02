@@ -17,6 +17,7 @@ const UsersPage = lazy(() => import('./pages/admin/UsersPage'));
 const RolesPage = lazy(() => import('./pages/admin/RolesPage'));
 const NoAccessPage = lazy(() => import('./pages/NoAccessPage'));
 const ProductsPage = lazy(() => import('./pages/admin/ProductsPage'));
+const OptionsPage = lazy(() => import('./pages/admin/OptionsPage'));
 const VerificationQueuePage = lazy(() => import('./pages/accounts/VerificationQueuePage'));
 const FinalVerificationPage = lazy(() => import('./pages/accounts/FinalVerificationPage'));
 const CreditsPage = lazy(() => import('./pages/accounts/CreditsPage'));
@@ -53,7 +54,7 @@ const PAGES: Record<string, ReactNode> = {
   '/accounts': <VerificationQueuePage />,
   '/accounts/final': <FinalVerificationPage />,
   '/accounts/credits': <CreditsPage />,
-  '/accounts/closed': <OrdersListPage overline="Accounts" title="Closed Orders" subtitle="Completed orders and their financial history." statuses={['CLOSED']} />,
+  '/accounts/closed': <OrdersListPage overline="Accounts" title="Completed Orders" subtitle="Completed orders and their financial history." statuses={['CLOSED']} />,
   '/qc': <QcQueuePage />,
   '/qc/queue': <QcQueueListPage />,
   '/qc/sent': <QcSentPage />,
@@ -71,6 +72,7 @@ const PAGES: Record<string, ReactNode> = {
   '/reports/products': <ProductWiseReportPage />,
   '/admin/audit': <AuditLogPage />,
   '/admin/products': <ProductsPage />,
+  '/admin/options': <OptionsPage />,
   '/admin/users': <UsersPage />,
   '/admin/roles': <RolesPage />,
 };

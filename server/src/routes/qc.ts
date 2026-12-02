@@ -8,6 +8,7 @@ import { HttpError } from '../middleware/error.js';
 import { parse } from '../middleware/validate.js';
 import { audit } from '../services/audit.js';
 import { changeStatus, lockOrder } from '../services/workflow.js';
+import { notifyTeam } from '../services/notify.js';
 import type { OrderStatus } from '../workflow/statuses.js';
 import { optionalDate } from '../lib/validation.js';
 
@@ -82,6 +83,14 @@ qcRouter.post('/orders/:id/updates', async (req, res) => {
       await changeStatus(conn, req, orderId, to, note);
       if (to === 'AWAITING_PACKAGING') await conn.query("UPDATE orders SET packaging_status = 'AWAITING' WHERE id = ?", [orderId]);
     }
+    // Every QC update reaches the sales associate handling the order (Q2).
+    const qcLabel = { ONGOING: 'Ongoing', WAITING: 'Waiting for materials', ON_HOLD: 'On hold', READY: 'Ready for packaging' }[body.qcStatus];
+    await notifyTeam(conn, req.user!.id, orderId, {
+      title: `QC update: ${qcLabel}`,
+      message: [body.expectedReadyDate && `Expected ready ${body.expectedReadyDate}`, body.dateChangeReason, body.remarks].filter(Boolean).join(' · '),
+      permissions: [],
+      creator: true,
+    });
   });
   res.status(201).json({ ok: true });
 });

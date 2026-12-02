@@ -9,6 +9,7 @@ import { parse } from '../middleware/validate.js';
 import { audit, diff } from '../services/audit.js';
 import { AVAILABLE_SQL } from '../services/credit.js';
 import { stripPricing } from '../services/orders.js';
+import { resolveOptions } from './options.js';
 
 export const customersRouter = Router();
 // Anyone who works with customers or their money may look them up.
@@ -42,6 +43,7 @@ const customerSchema = z.object({
   city: optional(100),
   state: optional(100),
   country: optional(100),
+  manufacturingUnit: optional(100),
   postalCode: optional(20),
   notes: optional(5000),
 });
@@ -55,7 +57,7 @@ const listQuery = z.object({
 const COLUMNS = `
   c.id, c.company_name AS companyName, c.contact_person AS contactPerson, c.email, c.phone,
   c.alt_phone AS altPhone, c.address_line1 AS addressLine1, c.address_line2 AS addressLine2,
-  c.city, c.state, c.country, c.postal_code AS postalCode, c.notes, c.created_at AS createdAt`;
+  c.city, c.state, c.country, c.manufacturing_unit AS manufacturingUnit, c.postal_code AS postalCode, c.notes, c.created_at AS createdAt`;
 
 const FIELD_TO_COLUMN: Record<string, string> = {
   companyName: 'company_name',
@@ -68,6 +70,7 @@ const FIELD_TO_COLUMN: Record<string, string> = {
   city: 'city',
   state: 'state',
   country: 'country',
+  manufacturingUnit: 'manufacturing_unit',
   postalCode: 'postal_code',
   notes: 'notes',
 };
@@ -131,6 +134,7 @@ customersRouter.get('/:id', async (req, res) => {
 
 customersRouter.post('/', requirePermission('customers.manage'), async (req, res) => {
   const body = parse(customerSchema, req.body);
+  if (body.manufacturingUnit) body.manufacturingUnit = (await resolveOptions('MANUFACTURING_UNIT', [body.manufacturingUnit], 'manufacturingUnit'))[0];
   const id = await withTransaction(async (conn) => {
     const cols = Object.keys(FIELD_TO_COLUMN);
     const [result] = await conn.query<ResultSetHeader>(
@@ -150,6 +154,9 @@ customersRouter.patch('/:id', requirePermission('customers.manage'), async (req,
   const body = parse(customerSchema.partial(), req.body);
   const [[existing]] = await pool.query<RowDataPacket[]>(`SELECT ${COLUMNS} FROM customers c WHERE c.id = ?`, [id]);
   if (!existing) throw new HttpError(404, 'Customer not found');
+  if (body.manufacturingUnit) {
+    body.manufacturingUnit = (await resolveOptions('MANUFACTURING_UNIT', [body.manufacturingUnit], 'manufacturingUnit', existing.manufacturingUnit ? [existing.manufacturingUnit] : []))[0];
+  }
 
   const changes = diff(existing, body);
   if (Object.keys(changes).length) {

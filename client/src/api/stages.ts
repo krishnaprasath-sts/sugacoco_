@@ -46,6 +46,9 @@ export type StageRow = {
   loadedCount?: number;
   gatedCount?: number;
   releasedCount?: number;
+  /** Documentation queue, after the BL is released: documents couriered / emailed. */
+  couriered?: boolean;
+  emailed?: boolean;
 };
 
 // ───────────── Packaging ─────────────
@@ -71,6 +74,8 @@ export type PackagingInput = {
   issueType: string | null;
   issueReason: string | null;
   remarks: string | null;
+  /** Type of packaging (same field Sales fills on the order). Leave out to keep it as it is. */
+  packagingTypes?: string[];
 };
 export const ISSUE_LABEL = { SHORTAGE: 'Shortage', DAMAGE: 'Damage', REWORK: 'Rework', OTHER: 'Other' } as const;
 
@@ -114,6 +119,7 @@ export type ContainerInput = Omit<Container, 'id'>;
 export type BillRelease = {
   id: number;
   documentType: string;
+  blType: string | null;
   documentReference: string | null;
   documentId: number | null;
   releaseStatus: 'PENDING' | 'RELEASED';
@@ -156,6 +162,19 @@ export function useSaveRelease(orderId: number) {
 }
 export const useCompleteDocumentation = (orderId: number) =>
   useOrderMutation<{ remarks?: string | null }>(orderId, () => `/documentation/orders/${orderId}/complete`);
+/** Pre-shipment document checklist of one order: add a line, tick / un-tick it, remove it. */
+export function useChecklist(orderId: number) {
+  const refresh = useRefresh(orderId);
+  return useMutation({
+    mutationFn: (a: { add: string } | { id: number; isDone: boolean } | { remove: number }) =>
+      'add' in a
+        ? api(`/documentation/orders/${orderId}/checklist`, { method: 'POST', body: JSON.stringify({ label: a.add }) })
+        : 'remove' in a
+          ? api(`/documentation/checklist/${a.remove}`, { method: 'DELETE' })
+          : api(`/documentation/checklist/${a.id}`, { method: 'PATCH', body: JSON.stringify({ isDone: a.isDone }) }),
+    onSuccess: refresh,
+  });
+}
 
 // ───────────── Payments / credit / cancel ─────────────
 export type PaymentInput = {
@@ -193,8 +212,9 @@ export type FinalRow = {
   statusChangedAt: string;
   customerName: string;
 };
+/** `orders`: delivered, ready for completion. `courier`: documents couriered, waiting for Accounts to confirm the courier. */
 export const useFinalQueue = () =>
-  useQuery({ queryKey: ['accounts', 'final'], queryFn: () => api<{ orders: FinalRow[] }>('/accounts/final-queue') });
+  useQuery({ queryKey: ['accounts', 'final'], queryFn: () => api<{ orders: FinalRow[]; courier: FinalRow[] }>('/accounts/final-queue') });
 export const useCloseOrder = (orderId: number) =>
   useOrderMutation<{ remarks: string | null }>(orderId, () => `/accounts/orders/${orderId}/close`);
 
@@ -372,7 +392,6 @@ export const useAuditLog = (qs: string) =>
 
 // ───────────── Public tracking ─────────────
 export type PublicTracking = {
-  company: { name: string; supportEmail: string; supportPhone: string };
   order: {
     orderNo: string;
     piNumber: string;

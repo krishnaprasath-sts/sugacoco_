@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Grid, TextField, Typography } from '@mui/material';
+import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Grid, MenuItem, TextField, Typography } from '@mui/material';
 import { useSaveCustomer, type Customer, type CustomerInput } from '../../api/customers';
+import { useOptions, withSaved } from '../../api/orders';
 import { fieldErrors, formError } from '../../lib/formErrors';
 
 type Props = {
@@ -22,6 +23,7 @@ const EMPTY: CustomerInput = {
   city: '',
   state: '',
   country: '',
+  manufacturingUnit: '',
   postalCode: '',
   notes: '',
 };
@@ -35,6 +37,7 @@ export default function CustomerFormDialog({ customer, initialName, onClose, onS
   const save = useSaveCustomer();
   const errors = fieldErrors(save.error);
   const general = formError(save.error);
+  const units = withSaved(useOptions().MANUFACTURING_UNIT, customer?.manufacturingUnit);
 
   const field = (name: keyof CustomerInput, label: string, extra: Partial<React.ComponentProps<typeof TextField>> = {}) => (
     <TextField
@@ -78,6 +81,22 @@ export default function CustomerFormDialog({ customer, initialName, onClose, onS
           <Grid size={{ xs: 12, sm: 6 }}>{field('state', 'State / Province')}</Grid>
           <Grid size={{ xs: 12, sm: 6 }}>{field('country', 'Country')}</Grid>
           <Grid size={{ xs: 12, sm: 6 }}>{field('postalCode', 'Postal code')}</Grid>
+          <Grid size={12}>
+            {field('manufacturingUnit', 'Manufacturing unit', {
+              select: true,
+              helperText: errors.manufacturingUnit ?? "The unit that produces this customer's orders. Pre-filled on a new order.",
+              children: [
+                <MenuItem key="" value="">
+                  Not set
+                </MenuItem>,
+                ...units.map((u) => (
+                  <MenuItem key={u} value={u}>
+                    {u}
+                  </MenuItem>
+                )),
+              ],
+            })}
+          </Grid>
           <Grid size={12}>{field('notes', 'Notes', { multiline: true, minRows: 2 })}</Grid>
         </Grid>
       </DialogContent>

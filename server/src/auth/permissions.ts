@@ -7,7 +7,7 @@ export const PERMISSION_GROUPS = [
   {
     title: 'Sales',
     permissions: [
-      { key: 'orders.create', label: 'Create and edit orders / PI', description: 'Sales dashboard, My Orders, Create Order. Includes the advance entered on a new order.', requires: ['pricing.view'] },
+      { key: 'orders.create', label: 'Create and edit orders / PI', description: 'Sales dashboard, My Orders, Create Order. Includes the advance entered on a new order, marking delivery and the order review.', requires: ['pricing.view'] },
       { key: 'customers.manage', label: 'Add and edit customers', description: 'Customer list with add / edit and customer history.' },
       { key: 'payments.record', label: 'Record payments', description: 'Record or re-submit advance and balance payments, and use customer credit on an order.', requires: ['pricing.view'] },
       { key: 'tracking.manage', label: 'Share customer tracking links', description: 'Create, copy and revoke the customer order-tracking link.' },
@@ -16,8 +16,8 @@ export const PERMISSION_GROUPS = [
   {
     title: 'Accounts',
     permissions: [
-      { key: 'payments.verify', label: 'Verify payments', description: 'Approve or reject advance and balance payments, confirm when no payment is due.', requires: ['pricing.view'] },
-      { key: 'orders.close', label: 'Final verification and closure', description: 'Final check and closing of orders. Also shows Closed Orders.', requires: ['pricing.view'] },
+      { key: 'payments.verify', label: 'Verify payments', description: 'Approve or reject advance and balance payments, confirm when no payment is due, change amounts payable, confirm the courier of documents.', requires: ['pricing.view'] },
+      { key: 'orders.close', label: 'Completion of orders', description: 'Confirm the courier of documents and complete an order after delivery. Also shows Completed Orders.', requires: ['pricing.view'] },
       { key: 'credits.manage', label: 'Refunds and withheld amounts', description: 'Record and verify refunds, withheld amounts and credit use.', requires: ['pricing.view'] },
     ],
   },
@@ -26,7 +26,7 @@ export const PERMISSION_GROUPS = [
     permissions: [
       { key: 'qc.work', label: 'QC / Production work', description: 'QC queue: sourcing, ready date, quality check, images, mark ready for packaging.' },
       { key: 'packaging.work', label: 'Packaging work', description: 'Packaging queue: status, dates, quantity, issues, photos, mark completed.' },
-      { key: 'documentation.work', label: 'Documentation work', description: 'Containers, loading, gate-in, bill release, complete documentation.' },
+      { key: 'documentation.work', label: 'Documentation work', description: 'Containers, loading, gate-in, document checklist, BL release, documents couriered and emailed.' },
     ],
   },
   {
@@ -44,7 +44,7 @@ export const PERMISSION_GROUPS = [
     title: 'Administration',
     permissions: [
       { key: 'audit.view', label: 'Audit log', description: 'Every change with who and when.' },
-      { key: 'products.manage', label: 'Products', description: 'Add, edit and hide products Sales can pick.' },
+      { key: 'products.manage', label: 'Products and dropdown lists', description: 'Products Sales can pick, and the dropdown lists (incoterms, manufacturing units, packaging types, BL types, document checklist).' },
       { key: 'users.manage', label: 'Users', description: 'Add staff, set their role, reset passwords, deactivate.' },
       { key: 'roles.manage', label: 'Roles and permissions', description: 'Create roles and change what each role can do.' },
     ],

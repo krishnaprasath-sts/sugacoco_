@@ -22,6 +22,7 @@ import EditOutlined from '@mui/icons-material/EditOutlined';
 import LinkOutlined from '@mui/icons-material/LinkOutlined';
 import PaymentsOutlined from '@mui/icons-material/PaymentsOutlined';
 import LockOutlined from '@mui/icons-material/LockOutlined';
+import DescriptionOutlined from '@mui/icons-material/DescriptionOutlined';
 import { useOrder, type OrderDetail, type Payment } from '../../api/orders';
 import { useMe } from '../../auth/useAuth';
 import { can, DEPARTMENT_LABEL, type Department } from '../../auth/roles';
@@ -29,6 +30,7 @@ import { homePath, ordersListFor } from '../../nav/navConfig';
 import { STATUS, PACKAGING_STATUS_LABEL, QC_STATUS_LABEL, isLocked } from '../../workflow/statuses';
 import { formatDate, formatDateTime, formatMoney } from '../../lib/format';
 import { formError } from '../../lib/formErrors';
+import { apiUrl } from '../../lib/api';
 import StatusChip from '../../components/StatusChip';
 import PageHeader from '../../components/PageHeader';
 import DocumentsCard from './DocumentsCard';
@@ -48,6 +50,7 @@ import {
   PackagingUpdateCard,
   TrackingLinkCard,
 } from './StageCards';
+import { DeliveryStepsCard, DocumentChecklistCard, EditAmountsButton, LabReportsCard, ReviewCard } from './FlowCards';
 
 function Info({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -60,21 +63,34 @@ function Info({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
-/** Every container has a loading date: Documentation's part is done until the balance is in. */
-const allLoaded = (d: OrderDetail) => d.containers.length > 0 && d.containers.every((c) => c.loadingDate);
+/** Every container has gated in: Documentation's part is done until the balance is in. */
+const allGated = (d: OrderDetail) => d.containers.length > 0 && d.containers.every((c) => c.gateInDate);
 /** Waiting on Sales for the balance (or on Accounts when no balance is due) although Documentation owns the stage. */
-const balanceHandoff = (d: OrderDetail) => d.order.status === 'DOCUMENTATION_IN_PROGRESS' && allLoaded(d);
+const balanceHandoff = (d: OrderDetail) => d.order.status === 'DOCUMENTATION_IN_PROGRESS' && allGated(d);
+/** After the BL is released: the delivery steps still open, in the order they are usually done. */
+const openDeliverySteps = (d: OrderDetail) => d.checks.filter((c) => c.delivery && !c.done);
 
 /** Which department acts next. */
 function waitingOn(d: OrderDetail): Department {
   if (balanceHandoff(d)) return d.order.balanceAmount !== undefined && Number(d.order.balanceAmount) === 0 ? 'ACCOUNTS' : 'SALES';
+  if (d.order.status === 'AWAITING_DELIVERY') {
+    // The first open step that is not waiting for another one.
+    const open = openDeliverySteps(d);
+    return (open.find((c) => !c.waitingFor) ?? open[0])?.team ?? 'DOCUMENTATION';
+  }
   return STATUS[d.order.status].owner!;
 }
 
 /** Shown to people who are waiting on another department, when the stage name alone does not say why. */
 function handoffNote(d: OrderDetail): string | null {
-  if (balanceHandoff(d)) return 'All containers are loaded. Gate-in opens once the balance payment is approved.';
-  if (d.order.status === 'DOCUMENTATION_IN_PROGRESS') return 'Documentation is booking and loading the containers.';
+  if (balanceHandoff(d)) return 'All containers have gated in. The Bill of Lading is released once the balance payment is approved.';
+  if (d.order.status === 'DOCUMENTATION_IN_PROGRESS') return 'Documentation is loading the containers and recording gate-in.';
+  if (d.order.status === 'AWAITING_DOCUMENT_RELEASE') return 'The balance is approved. Documentation releases the Bill of Lading.';
+  if (d.order.status === 'AWAITING_DELIVERY') {
+    const open = openDeliverySteps(d).map((c) => c.label.toLowerCase());
+    return `The order stays open until delivery. Still to do: ${open.join('; ')}.`;
+  }
+  if (d.order.status === 'AWAITING_FINAL_VERIFICATION') return 'The customer has collected the shipment. Accounts completes the order.';
   return null;
 }
 
@@ -83,7 +99,8 @@ function nextStep(d: OrderDetail): string | null {
   const { order, permissions: p } = d;
   switch (order.status) {
     case 'AWAITING_ADVANCE_VERIFICATION':
-      return p.confirmNoPaymentType === 'ADVANCE' ? 'No advance is due. Confirm it to send the order to QC.' : 'Check the advance in the bank, then approve or reject it.';
+      if (d.missingAtAdvance.length) return `Sales still has to attach: ${d.missingAtAdvance.join(', ')}. Then the advance can be approved.`;
+      return p.confirmNoPaymentType === 'ADVANCE' ? 'No advance is payable. Confirm it to send the order to QC.' : 'Check the advance in the bank, then approve or reject it.';
     case 'AWAITING_QC':
       return 'Start QC: record the sourcing and quality status.';
     case 'QC_IN_PROGRESS':
@@ -97,22 +114,28 @@ function nextStep(d: OrderDetail): string | null {
     case 'PACKAGING_ISSUE':
       return 'Update packaging progress. Mark it Completed with the packed quantity when done.';
     case 'READY_FOR_DOCUMENTATION':
-      return 'Add the container booking. Add the loading date once the container is loaded.';
+      return d.containers.length
+        ? 'Packaging is done. Add the loading date, then the gate-in date, for each container.'
+        : 'Add the container booking. Then add the loading date and the gate-in date.';
     case 'DOCUMENTATION_IN_PROGRESS':
-      if (p.canRecordBalance) return 'All containers are loaded. Record the balance payment.';
-      if (p.confirmNoPaymentType === 'BALANCE') return 'All containers are loaded and no balance is due. Confirm it so gate-in can start.';
-      return 'Add the loading date for every container (edit a container to add it). Sales records the balance once all are loaded.';
+      if (p.canRecordBalance) return 'All containers have gated in. Record the balance payment.';
+      if (p.confirmNoPaymentType === 'BALANCE') return 'All containers have gated in and no balance is payable. Confirm it so the BL can be released.';
+      return 'Add the loading date and the gate-in date for every container (edit a container to add them). Sales records the balance once all have gated in.';
     case 'AWAITING_BALANCE_VERIFICATION':
       return 'Check the balance payment in the bank, then approve or reject it.';
     case 'AWAITING_DOCUMENT_RELEASE': {
-      const gated = d.containers.length > 0 && d.containers.every((c) => c.gateInDate);
+      const gated = allGated(d);
       const released = d.billReleases.some((b) => b.releaseStatus === 'RELEASED');
-      if (gated && released) return 'Gate-in and document release are recorded. Mark documentation complete.';
-      if (gated) return 'Gate-in is recorded. Record the document release, then mark documentation complete.';
-      return 'Add the gate-in date for each container, record the document release, then mark documentation complete.';
+      if (gated && released) return 'The Bill of Lading is released. Move the order on to courier and delivery.';
+      if (gated) return 'The balance is approved. Record the Bill of Lading release (with the BL type).';
+      return 'Add the gate-in date for each container, then record the Bill of Lading release.';
+    }
+    case 'AWAITING_DELIVERY': {
+      const mine = openDeliverySteps(d).filter((c) => c.canToggle).map((c) => c.label.toLowerCase());
+      return mine.length ? `Mark when done: ${mine.join('; ')}.` : null;
     }
     case 'AWAITING_FINAL_VERIFICATION':
-      return 'Go through the checklist, then verify and close the order.';
+      return 'The customer has collected the shipment. Go through the list, then switch on “Order completed”.';
     default:
       return null;
   }
@@ -170,13 +193,18 @@ export default function OrderDetailPage() {
   const cameFromApp = ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0;
   const roleBack = ordersListFor(me);
   const back = cameFromApp ? { to: roleBack.to, label: 'Back', onClick: () => navigate(-1) } : roleBack;
+  const atRelease = permissions.canRelease && order.status === 'AWAITING_DOCUMENT_RELEASE';
+  const deliveryTurn = order.status === 'AWAITING_DELIVERY' && permissions.yourTurn;
   const actionCardFirst =
     !!permissions.verifyPaymentId ||
     !!permissions.confirmNoPaymentType ||
     permissions.canUpdateQc ||
     permissions.canUpdatePackaging ||
-    permissions.canRelease ||
+    atRelease ||
+    deliveryTurn ||
     permissions.canClose;
+  // Sales: what Accounts is waiting for before the advance can be approved.
+  const attachFirst = data.missingAtAdvance.length > 0 && permissions.uploadCategories.includes('PI');
   // Latest rejection, shown to Sales so they know what to fix.
   const rejected = order.status === 'ADVANCE_REJECTED' || order.status === 'BALANCE_REJECTED';
   const lastRejection = rejected ? data.payments.find((p) => p.status === 'REJECTED') : undefined;
@@ -193,9 +221,16 @@ export default function OrderDetailPage() {
         }
         subtitle={`PI no: ${order.piNumber} · ${customer.companyName}`}
         actions={
-          permissions.canEdit || permissions.canCancel || permissions.canManageTracking || permissions.canViewPricing ? (
+          (
             <>
-              {permissions.canViewPricing && <PdfDownloadButton orderId={order.id} />}
+              {permissions.canViewPricing ? (
+                <PdfDownloadButton orderId={order.id} />
+              ) : (
+                // The PI details without prices, for QC, Packaging and Documentation to check against.
+                <Button variant="outlined" startIcon={<DescriptionOutlined />} component="a" href={apiUrl(`/orders/${order.id}/pdf/order-sheet`)} download>
+                  Order sheet (PDF)
+                </Button>
+              )}
               {permissions.canManageTracking && (
                 <Button
                   variant="outlined"
@@ -212,7 +247,7 @@ export default function OrderDetailPage() {
               )}
               <CancelOrderButton detail={data} />
             </>
-          ) : undefined
+          )
         }
       />
 
@@ -220,7 +255,20 @@ export default function OrderDetailPage() {
         <Alert severity={order.status === 'CANCELLED' ? 'warning' : 'success'} icon={<LockOutlined />} sx={{ mb: 2 }}>
           {order.status === 'CANCELLED'
             ? `Cancelled by ${data.cancellation?.cancelledByName ?? 'MD/Admin'}${data.cancellation ? ` on ${formatDateTime(data.cancellation.cancelledAt)}` : ''}. Reason: ${data.cancellation?.reason ?? '—'}. The order is read-only for everyone.`
-            : `Closed${order.closedAt ? ` on ${formatDateTime(order.closedAt)}` : ''}. The order is read-only.`}
+            : `Completed${order.closedAt ? ` on ${formatDateTime(order.closedAt)}` : ''}. The order is read-only.`}
+        </Alert>
+      )}
+      {attachFirst && (
+        <Alert
+          severity="warning"
+          sx={{ mb: 2 }}
+          action={
+            <Button color="inherit" size="small" onClick={() => document.getElementById('documents')?.scrollIntoView({ behavior: 'smooth' })} sx={{ whiteSpace: 'nowrap' }}>
+              Upload
+            </Button>
+          }
+        >
+          <strong>Attach {data.missingAtAdvance.join(', ')}.</strong> Accounts cannot approve the advance until {data.missingAtAdvance.length > 1 ? 'these are' : 'this is'} on the order.
         </Alert>
       )}
       {rejected && can(me, 'payments.record') ? (
@@ -283,9 +331,21 @@ export default function OrderDetailPage() {
         }}
       >
         <Stack spacing={2} sx={{ gridArea: 'main', minWidth: 0 }}>
-          <ProductsCard items={items} currency={order.currency} showPricing={permissions.canViewPricing} total={order.totalValue} />
+          <ProductsCard items={items} currency={order.currency} showPricing={permissions.canViewPricing} total={order.totalValue} shipping={order.shippingCharge} />
+          {order.preProductionRemarks && (
+            <Card sx={{ borderLeft: '4px solid', borderLeftColor: 'warning.main' }}>
+              <CardContent>
+                <Typography variant="subtitle1">Pre-production remarks / instructions</Typography>
+                <Typography variant="body2" sx={{ color: 'text.secondary', mb: 1 }}>
+                  From Sales, for the QC / Production and Packaging teams.
+                </Typography>
+                <Typography sx={{ whiteSpace: 'pre-line' }}>{order.preProductionRemarks}</Typography>
+              </CardContent>
+            </Card>
+          )}
           <ContainersCard detail={data} />
-          {!permissions.canRelease && <BillReleaseCard detail={data} />}
+          <DocumentChecklistCard detail={data} />
+          {!atRelease && <BillReleaseCard detail={data} />}
           <DocumentsCard detail={data} />
         </Stack>
         <Stack spacing={2} sx={{ gridArea: 'hist', minWidth: 0 }}>
@@ -300,8 +360,10 @@ export default function OrderDetailPage() {
             {permissions.confirmNoPaymentType && <ConfirmNoPaymentCard detail={data} />}
             {permissions.canUpdateQc && <QcUpdateCard key={data.qcUpdates[0]?.id ?? 0} detail={data} />}
             {permissions.canUpdatePackaging && <PackagingUpdateCard key={data.packagingUpdates[0]?.id ?? 0} detail={data} />}
-            {permissions.canRelease && <BillReleaseCard detail={data} />}
+            {atRelease && <BillReleaseCard detail={data} />}
+            <DeliveryStepsCard detail={data} />
             <ClosureCard detail={data} />
+            <ReviewCard key={order.reviewedAt ?? 'new'} detail={data} />
             <TrackingLinkCard detail={data} />
             <Card>
               <CardContent>
@@ -315,6 +377,12 @@ export default function OrderDetailPage() {
                   {order.qcStatus && <Info label="QC status" value={QC_STATUS_LABEL[order.qcStatus]} />}
                   {order.expectedReadyDate && <Info label="Expected ready" value={formatDate(order.expectedReadyDate)} />}
                   {order.packagingStatus && <Info label="Packaging" value={PACKAGING_STATUS_LABEL[order.packagingStatus]} />}
+                  {order.packagingTypes.length > 0 && <Info label="Packaging type" value={order.packagingTypes.join(', ')} />}
+                  {order.incoterm && <Info label="Incoterm" value={order.incoterm} />}
+                  {order.manufacturingUnit && <Info label="Manufacturing unit" value={order.manufacturingUnit} />}
+                  {(order.destinationPort || order.destinationCountry) && (
+                    <Info label="Destination" value={[order.destinationPort, order.destinationCountry].filter(Boolean).join(', ')} />
+                  )}
                 </Stack>
                 {order.remarks && (
                   <>
@@ -329,6 +397,7 @@ export default function OrderDetailPage() {
             </Card>
 
             {permissions.canViewPricing && <PaymentCard detail={data} onRecord={setRecording} />}
+            <LabReportsCard detail={data} />
 
             <Card>
               <CardContent>
@@ -365,8 +434,9 @@ export default function OrderDetailPage() {
   );
 }
 
-function ProductsCard({ items, currency, showPricing, total }: { items: OrderDetail['items']; currency: string; showPricing: boolean; total?: string }) {
+function ProductsCard({ items, currency, showPricing, total, shipping }: { items: OrderDetail['items']; currency: string; showPricing: boolean; total?: string; shipping?: string }) {
   const qty = (v: string) => Number(v).toLocaleString(undefined, { maximumFractionDigits: 3 });
+  const hasShipping = showPricing && Number(shipping ?? 0) > 0;
   return (
     <Card>
       <CardContent sx={{ pb: 1 }}>
@@ -377,6 +447,11 @@ function ProductsCard({ items, currency, showPricing, total }: { items: OrderDet
         {items.map((i) => (
           <Box key={i.id} sx={{ py: 1.5 }}>
             <Typography sx={{ fontWeight: 600 }}>{i.productName}</Typography>
+            {i.hsnCode && (
+              <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                HSN {i.hsnCode}
+              </Typography>
+            )}
             {i.specification && (
               <Typography variant="body2" sx={{ color: 'text.secondary', whiteSpace: 'pre-line' }}>
                 {i.specification}
@@ -392,6 +467,12 @@ function ProductsCard({ items, currency, showPricing, total }: { items: OrderDet
             </Stack>
           </Box>
         ))}
+        {hasShipping && (
+          <Stack direction="row" sx={{ justifyContent: 'space-between', pt: 1.5 }}>
+            <Typography>Shipping charge</Typography>
+            <Typography sx={{ fontWeight: 600 }}>{formatMoney(shipping, currency)}</Typography>
+          </Stack>
+        )}
         {showPricing && (
           <Stack direction="row" sx={{ justifyContent: 'space-between', pt: 1.5 }}>
             <Typography sx={{ fontWeight: 600 }}>Order total</Typography>
@@ -400,10 +481,11 @@ function ProductsCard({ items, currency, showPricing, total }: { items: OrderDet
         )}
       </Stack>
       <TableContainer sx={{ display: { xs: 'none', sm: 'block' } }}>
-        <Table size="small" sx={{ minWidth: showPricing ? 600 : 420 }} aria-label="Products">
+        <Table size="small" sx={{ minWidth: showPricing ? 680 : 480 }} aria-label="Products">
           <TableHead>
             <TableRow>
               <TableCell>Product</TableCell>
+              <TableCell>HSN code</TableCell>
               <TableCell align="right">Quantity</TableCell>
               {showPricing && <TableCell align="right">Unit price</TableCell>}
               {showPricing && <TableCell align="right">Total</TableCell>}
@@ -420,6 +502,7 @@ function ProductsCard({ items, currency, showPricing, total }: { items: OrderDet
                     </Typography>
                   )}
                 </TableCell>
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>{i.hsnCode ?? '—'}</TableCell>
                 <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                   {qty(i.quantity)} {i.unit}
                   {i.quantityMt && i.unit !== 'MT' && (
@@ -432,9 +515,17 @@ function ProductsCard({ items, currency, showPricing, total }: { items: OrderDet
                 {showPricing && <TableCell align="right">{formatMoney(i.lineTotal, currency)}</TableCell>}
               </TableRow>
             ))}
+            {hasShipping && (
+              <TableRow>
+                <TableCell colSpan={4} align="right">
+                  Shipping charge
+                </TableCell>
+                <TableCell align="right">{formatMoney(shipping, currency)}</TableCell>
+              </TableRow>
+            )}
             {showPricing && (
               <TableRow sx={{ '& td': { borderBottom: 0 } }}>
-                <TableCell colSpan={3} align="right" sx={{ fontWeight: 600 }}>
+                <TableCell colSpan={4} align="right" sx={{ fontWeight: 600 }}>
                   Order total
                 </TableCell>
                 <TableCell align="right" sx={{ fontWeight: 700 }}>
@@ -460,10 +551,16 @@ function PaymentCard({ detail, onRecord }: { detail: OrderDetail; onRecord: (typ
         </Typography>
         <Stack spacing={1.25}>
           <Info label="Order total" value={m(order.totalValue)} />
-          <Info label={`Advance (${Number(order.advancePercent)}%)`} value={m(order.advanceAmount)} />
+          {Number(order.shippingCharge ?? 0) > 0 && <Info label="of which shipping charge" value={m(order.shippingCharge)} />}
+          <Info
+            label={Number(order.advancePercent) > 0 ? `Advance payable (${Number(order.advancePercent)}%)` : 'Advance payable'}
+            value={Number(order.advanceAmount) > 0 ? m(order.advanceAmount) : 'None'}
+          />
           {Number(order.creditAppliedAmount ?? 0) > 0 && <Info label="Customer credit used" value={m(order.creditAppliedAmount)} />}
-          <Info label="Balance receivable" value={m(order.balanceAmount)} />
+          <Info label="Balance payable" value={m(order.balanceAmount)} />
+          <Info label="Received so far" value={m(order.receivedAmount)} />
         </Stack>
+        <EditAmountsButton detail={detail} />
         {detail.credits.filter((c) => c.status === 'PENDING').map((c) => (
           <Alert key={c.id} severity="info" sx={{ mt: 1.5 }}>
             Credit use of {m(c.amount)} is waiting for Accounts.
@@ -528,9 +625,9 @@ function PaymentCard({ detail, onRecord }: { detail: OrderDetail; onRecord: (typ
             {payments.some((p) => p.paymentType === 'BALANCE' && p.status === 'REJECTED') ? 'Record balance payment again' : 'Record balance payment'}
           </Button>
         )}
-        {permissions.balanceWaitingForLoading && (
+        {permissions.balanceWaitingForGateIn && (
           <Alert severity="info" sx={{ mt: 2 }}>
-            Balance payment can be recorded once Documentation records loading for all containers.
+            Balance payment can be recorded once Documentation records gate-in for all containers.
           </Alert>
         )}
       </CardContent>

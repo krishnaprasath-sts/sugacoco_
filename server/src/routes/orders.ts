@@ -8,12 +8,15 @@ import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error.js';
 import { parse } from '../middleware/validate.js';
 import { audit, diff } from '../services/audit.js';
-import { getOrderDetail, getOrderRow, salesCanEdit, stripPricing } from '../services/orders.js';
-import { changeStatus, lockOrder, recordStatus } from '../services/workflow.js';
-import { advanceFromPercent, CURRENCIES, lineTotal, moneyText, round2, sameAmount, sum, toDecimal } from '../lib/money.js';
+import { getOrderDetail, getOrderRow, parseList, salesCanEdit, stripPricing } from '../services/orders.js';
+import { assertEditable, changeStatus, lockOrder, recordStatus } from '../services/workflow.js';
+import { CURRENCIES, lineTotal, moneyText, round2, sum, toDecimal } from '../lib/money.js';
 import { ORDER_STATUSES, type OrderStatus } from '../workflow/statuses.js';
 import { amount, optionalDate, quantity, requiredDate, unitPrice } from '../lib/validation.js';
 import { availableCredit } from '../services/credit.js';
+import { CHECK_KEYS, setCheck } from '../services/checks.js';
+import { notifyTeam } from '../services/notify.js';
+import { activeOptions, assertShippingCharge, resolveOptions } from './options.js';
 
 export const ordersRouter = Router();
 ordersRouter.use(requireAuth);
@@ -34,6 +37,7 @@ const positive = (msg: string) => amount(msg);
 const itemSchema = z.object({
   productId: z.coerce.number().int().positive().optional().nullable(),
   productName: z.string({ error: 'Enter the product' }).trim().min(1, 'Enter the product').max(200),
+  hsnCode: optionalText(20),
   specification: optionalText(5000),
   quantity: quantity('Enter a quantity above 0'),
   unit: z.string().trim().min(1).max(20).default('MT'),
@@ -55,12 +59,23 @@ const orderSchema = z.object({
   piDate: dateStr,
   currency: z.enum(CURRENCIES, { error: 'Choose a currency' }).default('INR'),
   items: z.array(itemSchema, { error: 'Add at least one product' }).min(1, 'Add at least one product').max(50),
-  advancePercent: z.coerce.number({ error: 'Enter the advance %' }).min(0, '0 to 100').max(100, '0 to 100'),
-  /** Optional manual corrections. If omitted, the server calculates them. */
+  /** Freight added to the order total. */
+  shippingCharge: amount('Enter the shipping charge', { allowZero: true }).optional().nullable(),
+  /**
+   * Amounts payable. Neither is required and they do not have to add up to the total (change request A2/A3):
+   * no advance entered = 0, no balance entered = total − advance − credit used.
+   */
   advanceAmount: amount('Enter the advance amount', { allowZero: true }).optional().nullable(),
   balanceAmount: amount('Enter the balance amount', { allowZero: true }).optional().nullable(),
   paymentTerms: optionalText(5000),
+  incoterm: optionalText(100),
+  manufacturingUnit: optionalText(100),
+  destinationCountry: optionalText(100),
+  destinationPort: optionalText(120),
   remarks: optionalText(5000),
+  /** Instructions for production: shown to QC and Packaging. */
+  preProductionRemarks: optionalText(5000),
+  packagingTypes: z.array(z.string().trim().min(1).max(100)).max(30).optional().default([]),
 });
 type OrderInput = z.infer<typeof orderSchema>;
 
@@ -83,7 +98,10 @@ const idParam = z.coerce.number().int().positive();
 
 // ───────────── Calculation ─────────────
 
-/** Totals from items; advance/balance auto-calculated unless the user corrected them. */
+/** Share of the total an advance is, for display ("Advance (30%)"). */
+const percentOf = (part: number, total: number) => (total > 0 ? Math.min(100, round2((part / total) * 100)) : 0);
+
+/** Totals from items + shipping charge. Advance and balance are whatever was entered (see orderSchema). */
 function calculate(input: OrderInput, creditApplied = 0) {
   // Round to the DB column precision first, so the stored line total matches the stored qty × price.
   const items = input.items.map((i, idx) => {
@@ -91,20 +109,26 @@ function calculate(input: OrderInput, creditApplied = 0) {
     const unitPrice = Math.round(i.unitPrice * 10000) / 10000;
     return { ...i, quantity, unitPrice, lineTotal: lineTotal(quantity, unitPrice), sortOrder: idx };
   });
-  const total = sum(items.map((i) => i.lineTotal));
-  const advance = input.advanceAmount ?? advanceFromPercent(total, input.advancePercent);
+  const shipping = round2(input.shippingCharge ?? 0);
+  const total = round2(sum(items.map((i) => i.lineTotal)) + shipping);
+  const advance = round2(input.advanceAmount ?? 0);
   // Verified customer credit used on this order reduces the balance.
-  const balance = input.balanceAmount ?? round2(total - advance - creditApplied);
-
-  const fields: Record<string, string> = {};
-  if (advance > total + 0.005) fields.advanceAmount = 'Advance cannot be more than the order total';
-  if (balance < -0.005) fields.balanceAmount = 'Advance and credit used are more than the order total';
-  else if (!sameAmount(advance + balance + creditApplied, total)) {
-    fields.balanceAmount = `Advance + balance${creditApplied ? ' + credit used' : ''} must equal the order total (${toDecimal(total)})`;
-  }
-  if (Object.keys(fields).length) throw new HttpError(400, 'Please check the highlighted fields', { fields });
-  return { items, total, advance: round2(advance), balance: round2(balance) };
+  const balance = round2(input.balanceAmount ?? Math.max(0, total - advance - creditApplied));
+  return { items, shipping, total, advance, balance, advancePercent: percentOf(advance, total) };
 }
+
+/** Dropdown values must come from the MD/Admin lists. `keep` = what the order already has. */
+async function resolveLists(input: OrderInput, keep: { incoterm?: string | null; manufacturingUnit?: string | null; packagingTypes?: string[] } = {}) {
+  const one = async (key: 'INCOTERM' | 'MANUFACTURING_UNIT', field: 'incoterm' | 'manufacturingUnit') => {
+    const value = input[field];
+    if (!value) return;
+    input[field] = (await resolveOptions(key, [value], field, keep[field] ? [keep[field] as string] : []))[0];
+  };
+  await one('INCOTERM', 'incoterm');
+  await one('MANUFACTURING_UNIT', 'manufacturingUnit');
+  input.packagingTypes = await resolveOptions('PACKAGING_TYPE', input.packagingTypes, 'packagingTypes', keep.packagingTypes ?? []);
+}
+const listJson = (values: string[]) => (values.length ? JSON.stringify(values) : null);
 
 /**
  * Each product must come from the MD/Admin product list. Links the line to the product and uses the list's
@@ -139,10 +163,10 @@ async function assertCustomer(customerId: number) {
 async function insertItems(conn: PoolConnection, orderId: number, items: ReturnType<typeof calculate>['items']) {
   for (const i of items) {
     await conn.query(
-      `INSERT INTO order_items (order_id, product_id, product_name, specification, quantity, unit, quantity_mt,
+      `INSERT INTO order_items (order_id, product_id, product_name, hsn_code, specification, quantity, unit, quantity_mt,
                                 unit_price, line_total, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [orderId, i.productId ?? null, i.productName, i.specification, i.quantity, i.unit, i.quantityMt ?? null, i.unitPrice, toDecimal(i.lineTotal), i.sortOrder],
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [orderId, i.productId ?? null, i.productName, i.hsnCode, i.specification, i.quantity, i.unit, i.quantityMt ?? null, i.unitPrice, toDecimal(i.lineTotal), i.sortOrder],
     );
   }
 }
@@ -213,21 +237,31 @@ ordersRouter.post('/', requirePermission('orders.create'), async (req, res) => {
   const advancePayment = req.body?.advancePayment ? parse(advancePaymentSchema, req.body.advancePayment) : null;
   await assertCustomer(input.customerId);
   await resolveProducts(input);
+  await resolveLists(input);
+  // CIF, DAP, DDP: sea freight is included, so the shipping charge must be entered. Not needed for FOB.
+  await assertShippingCharge(pool, input.incoterm, input.shippingCharge);
   const calc = calculate(input);
 
   try {
     const id = await withTransaction(async (conn) => {
       const [result] = await conn.query<ResultSetHeader>(
-        `INSERT INTO orders (customer_id, pi_number, pi_date, currency, total_value, advance_percent, advance_amount,
-                             balance_amount, payment_terms, remarks, status, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AWAITING_ADVANCE_VERIFICATION', ?)`,
-        [input.customerId, input.piNumber, input.piDate, input.currency, toDecimal(calc.total), input.advancePercent,
-         toDecimal(calc.advance), toDecimal(calc.balance), input.paymentTerms, input.remarks, req.user!.id],
+        `INSERT INTO orders (customer_id, pi_number, pi_date, currency, total_value, shipping_charge, advance_percent, advance_amount,
+                             balance_amount, payment_terms, incoterm, manufacturing_unit, destination_country, destination_port,
+                             remarks, pre_production_remarks, packaging_types, status, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AWAITING_ADVANCE_VERIFICATION', ?)`,
+        [input.customerId, input.piNumber, input.piDate, input.currency, toDecimal(calc.total), toDecimal(calc.shipping), calc.advancePercent,
+         toDecimal(calc.advance), toDecimal(calc.balance), input.paymentTerms, input.incoterm, input.manufacturingUnit,
+         input.destinationCountry, input.destinationPort, input.remarks, input.preProductionRemarks, listJson(input.packagingTypes), req.user!.id],
       );
       const orderId = result.insertId;
       const orderNo = `SC-${new Date().getUTCFullYear()}-${String(orderId).padStart(5, '0')}`;
       await conn.query('UPDATE orders SET order_no = ? WHERE id = ?', [orderNo, orderId]);
       await insertItems(conn, orderId, calc.items);
+      // Every order starts with the standard pre-shipment document checklist; Documentation can change it per order.
+      const documents = await activeOptions(conn, 'SHIPMENT_DOCUMENT');
+      if (documents.length) {
+        await conn.query('INSERT INTO order_document_checklist (order_id, label, sort_order) VALUES ?', [documents.map((label, i) => [orderId, label, i + 1])]);
+      }
 
       let paymentId: number | null = null;
       if (advancePayment) {
@@ -242,7 +276,7 @@ ordersRouter.post('/', requirePermission('orders.create'), async (req, res) => {
 
       await audit(req, {
         action: 'ORDER_CREATED', entityType: 'order', entityId: orderId, orderId,
-        changes: { orderNo, ...input, totalValue: calc.total, advanceAmount: calc.advance, balanceAmount: calc.balance, advancePayment },
+        changes: { orderNo, ...input, totalValue: calc.total, shippingCharge: calc.shipping, advanceAmount: calc.advance, balanceAmount: calc.balance, advancePayment },
       }, conn);
       await recordStatus(conn, req, orderId, null, 'AWAITING_ADVANCE_VERIFICATION', 'Order registered and sent to Accounts');
       return { orderId, paymentId };
@@ -261,6 +295,8 @@ ordersRouter.patch('/:id', requirePermission('orders.create'), async (req, res) 
   const before = await getOrderRow(id);
   const [oldItems] = await pool.query<RowDataPacket[]>('SELECT product_name FROM order_items WHERE order_id = ?', [id]);
   await resolveProducts(input, oldItems.map((r) => String(r.product_name)));
+  await resolveLists(input, { incoterm: before.incoterm, manufacturingUnit: before.manufacturingUnit, packagingTypes: parseList(before.packagingTypes) });
+  await assertShippingCharge(pool, input.incoterm, input.shippingCharge);
 
   try {
     await withTransaction(async (conn) => {
@@ -292,19 +328,23 @@ ordersRouter.patch('/:id', requirePermission('orders.create'), async (req, res) 
       }
       const calc = calculate(input, Number(locked.credit_applied_amount));
       await conn.query(
-        `UPDATE orders SET customer_id = ?, pi_number = ?, pi_date = ?, currency = ?, total_value = ?, advance_percent = ?,
-                advance_amount = ?, balance_amount = ?, payment_terms = ?, remarks = ?, updated_by = ? WHERE id = ?`,
-        [input.customerId, input.piNumber, input.piDate, input.currency, toDecimal(calc.total), input.advancePercent,
-         toDecimal(calc.advance), toDecimal(calc.balance), input.paymentTerms, input.remarks, req.user!.id, id],
+        `UPDATE orders SET customer_id = ?, pi_number = ?, pi_date = ?, currency = ?, total_value = ?, shipping_charge = ?, advance_percent = ?,
+                advance_amount = ?, balance_amount = ?, payment_terms = ?, incoterm = ?, manufacturing_unit = ?, destination_country = ?,
+                destination_port = ?, remarks = ?, pre_production_remarks = ?, packaging_types = ?, updated_by = ? WHERE id = ?`,
+        [input.customerId, input.piNumber, input.piDate, input.currency, toDecimal(calc.total), toDecimal(calc.shipping), calc.advancePercent,
+         toDecimal(calc.advance), toDecimal(calc.balance), input.paymentTerms, input.incoterm, input.manufacturingUnit, input.destinationCountry,
+         input.destinationPort, input.remarks, input.preProductionRemarks, listJson(input.packagingTypes), req.user!.id, id],
       );
       await conn.query('DELETE FROM order_items WHERE order_id = ?', [id]);
       await insertItems(conn, id, calc.items);
 
       const changes = diff(before, {
         customerId: input.customerId, piNumber: input.piNumber, piDate: input.piDate, currency: input.currency,
-        totalValue: toDecimal(calc.total), advancePercent: toDecimal(input.advancePercent),
+        totalValue: toDecimal(calc.total), shippingCharge: toDecimal(calc.shipping),
         advanceAmount: toDecimal(calc.advance), balanceAmount: toDecimal(calc.balance),
-        paymentTerms: input.paymentTerms, remarks: input.remarks,
+        paymentTerms: input.paymentTerms, incoterm: input.incoterm, manufacturingUnit: input.manufacturingUnit,
+        destinationCountry: input.destinationCountry, destinationPort: input.destinationPort,
+        remarks: input.remarks, preProductionRemarks: input.preProductionRemarks,
       });
       await audit(req, { action: 'ORDER_UPDATED', entityType: 'order', entityId: id, orderId: id, changes: { ...changes, items: input.items } }, conn);
     });
@@ -318,7 +358,7 @@ ordersRouter.patch('/:id', requirePermission('orders.create'), async (req, res) 
 /**
  * Sales records a payment the customer reported (one pending at a time per type).
  *  - ADVANCE: before Accounts approves it.
- *  - BALANCE: after loading is recorded (Documentation in progress) or after a balance rejection.
+ *  - BALANCE: after every container has gated in (Documentation in progress) or after a balance rejection.
  */
 const PAYMENT_STAGE: Record<'ADVANCE' | 'BALANCE', { allowed: OrderStatus[]; rejected: OrderStatus; waiting: OrderStatus }> = {
   ADVANCE: { allowed: ['AWAITING_ADVANCE_VERIFICATION', 'ADVANCE_REJECTED'], rejected: 'ADVANCE_REJECTED', waiting: 'AWAITING_ADVANCE_VERIFICATION' },
@@ -338,16 +378,16 @@ ordersRouter.post('/:id/payments', requirePermission('payments.record'), async (
         409,
         type === 'ADVANCE'
           ? 'Advance payment can only be recorded before Accounts approves it'
-          : 'Balance payment can be recorded once loading is recorded by Documentation',
+          : 'Balance payment can be recorded once Documentation records gate-in for every container',
       );
     }
     if (type === 'BALANCE') {
-      const [[loaded]] = await conn.query<RowDataPacket[]>(
-        'SELECT COUNT(*) AS total, SUM(loading_date IS NOT NULL) AS loaded FROM container_bookings WHERE order_id = ?',
+      const [[gated]] = await conn.query<RowDataPacket[]>(
+        'SELECT COUNT(*) AS total, SUM(gate_in_date IS NOT NULL) AS gated FROM container_bookings WHERE order_id = ?',
         [id],
       );
-      if (!loaded.total || Number(loaded.loaded) < loaded.total) {
-        throw new HttpError(409, 'Balance payment is recorded after loading. Documentation has not recorded loading for all containers yet.');
+      if (!gated.total || Number(gated.gated) < gated.total) {
+        throw new HttpError(409, 'Balance payment is recorded after gate-in. Documentation has not recorded gate-in for all containers yet.');
       }
     }
     const [[open]] = await conn.query<RowDataPacket[]>(
@@ -400,6 +440,92 @@ ordersRouter.post('/:id/credit-applications', requirePermission('payments.record
     await audit(req, { action: 'CREDIT_APPLICATION_REQUESTED', entityType: 'credit', entityId: r.insertId, orderId: id, changes: body }, conn);
   });
   res.status(201).json(await getOrderDetail(id, req.user!));
+});
+
+/**
+ * Change the amounts payable on an open order at any time (change request A2: no price lock).
+ * Accounts or Sales; needs "See prices and payments". Products and unit prices stay as registered.
+ */
+ordersRouter.patch('/:id/amounts', requirePermission('payments.verify', 'orders.create'), async (req, res) => {
+  if (!req.user!.canViewPricing) throw new HttpError(403, 'You do not have access to prices and payments');
+  const id = parse(idParam, req.params.id);
+  const body = parse(
+    z.object({
+      advanceAmount: amount('Enter the advance amount', { allowZero: true }),
+      balanceAmount: amount('Enter the balance amount', { allowZero: true }),
+      shippingCharge: amount('Enter the shipping charge', { allowZero: true }),
+      remarks: optionalText(2000),
+    }),
+    req.body,
+  );
+  await withTransaction(async (conn) => {
+    assertEditable((await lockOrder(conn, id)).status);
+    const [[o]] = await conn.query<RowDataPacket[]>(
+      `SELECT total_value AS totalValue, shipping_charge AS shippingCharge, advance_amount AS advanceAmount, balance_amount AS balanceAmount, incoterm
+       FROM orders WHERE id = ?`,
+      [id],
+    );
+    // The shipping charge cannot be taken off an order whose incoterm includes sea freight.
+    await assertShippingCharge(conn, o.incoterm, body.shippingCharge);
+    const [[lines]] = await conn.query<RowDataPacket[]>('SELECT COALESCE(SUM(line_total), 0) AS n FROM order_items WHERE order_id = ?', [id]);
+    const total = round2(Number(lines.n) + body.shippingCharge);
+    const after = {
+      totalValue: toDecimal(total),
+      shippingCharge: toDecimal(body.shippingCharge),
+      advanceAmount: toDecimal(body.advanceAmount),
+      balanceAmount: toDecimal(body.balanceAmount),
+    };
+    const changes = diff(o, after);
+    if (!Object.keys(changes).length) return;
+    await conn.query(
+      'UPDATE orders SET total_value = ?, shipping_charge = ?, advance_amount = ?, balance_amount = ?, advance_percent = ?, updated_by = ? WHERE id = ?',
+      [after.totalValue, after.shippingCharge, after.advanceAmount, after.balanceAmount, percentOf(body.advanceAmount, total), req.user!.id, id],
+    );
+    await audit(req, { action: 'ORDER_AMOUNTS_UPDATED', entityType: 'order', entityId: id, orderId: id, changes: { ...changes, remarks: body.remarks } }, conn);
+    await notifyTeam(conn, req.user!.id, id, { title: 'Amounts payable changed', message: body.remarks, permissions: ['payments.verify'], creator: true });
+  });
+  res.json(await getOrderDetail(id, req.user!));
+});
+
+/** Tick or un-tick one yes/no step (lab reports, loading photos, courier, email, delivery …). Rules in services/checks.ts. */
+ordersRouter.post('/:id/checks/:key', async (req, res) => {
+  const id = parse(idParam, req.params.id);
+  const key = parse(z.enum(CHECK_KEYS), req.params.key);
+  const body = parse(z.object({ done: z.boolean({ error: 'Choose yes or no' }), doneOn: optionalDate, note: optionalText(500) }), req.body);
+  await withTransaction((conn) => setCheck(conn, req, id, key, body));
+  res.json(await getOrderDetail(id, req.user!));
+});
+
+/**
+ * Sales records the review once the customer has collected the shipment. It can also be added or
+ * corrected after the order is completed: the review is the one thing that stays open on a closed order.
+ */
+ordersRouter.post('/:id/review', requirePermission('orders.create'), async (req, res) => {
+  const id = parse(idParam, req.params.id);
+  const body = parse(
+    z.object({
+      rating: z.coerce.number().int().min(1, '1 to 5').max(5, '1 to 5').optional().nullable(),
+      text: z.string({ error: 'Write the review' }).trim().min(3, 'Write the review').max(5000),
+    }),
+    req.body,
+  );
+  await withTransaction(async (conn) => {
+    const { status } = await lockOrder(conn, id);
+    const [[delivered]] = await conn.query<RowDataPacket[]>(
+      "SELECT COUNT(*) AS n FROM order_checks WHERE order_id = ? AND check_key = 'DELIVERED' AND done = 1",
+      [id],
+    );
+    if (status === 'CANCELLED' || (status !== 'CLOSED' && !delivered.n)) {
+      throw new HttpError(409, 'The review is entered after the customer has collected the shipment');
+    }
+    const [[before]] = await conn.query<RowDataPacket[]>('SELECT review_rating AS rating, review_text AS text FROM orders WHERE id = ?', [id]);
+    const after = { rating: body.rating ?? null, text: body.text };
+    await conn.query('UPDATE orders SET review_rating = ?, review_text = ?, reviewed_by = ?, reviewed_at = NOW() WHERE id = ?', [
+      after.rating, after.text, req.user!.id, id,
+    ]);
+    await audit(req, { action: before.text ? 'ORDER_REVIEW_UPDATED' : 'ORDER_REVIEW_ADDED', entityType: 'order', entityId: id, orderId: id, changes: diff(before, after) }, conn);
+  });
+  res.json(await getOrderDetail(id, req.user!));
 });
 
 /** MD/Admin cancels an order/PI. The order becomes read-only for everyone. */

@@ -26,7 +26,7 @@ async function login(email) {
   });
   check(res.ok, `login ${email}`);
   const cookie = res.headers.get('set-cookie').split(';')[0];
-  return async (method, path, body) => {
+  const call = async (method, path, body) => {
     const r = await fetch(`${BASE}${path}`, {
       method,
       headers: { Cookie: cookie, ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -41,6 +41,16 @@ async function login(email) {
     }
     return { status: r.status, data };
   };
+  /** Attach a small PDF to an order (PI, QUOTATION, ADVANCE_VOUCHER, …). */
+  call.upload = async (orderId, category, paymentId) => {
+    const form = new FormData();
+    form.set('category', category);
+    if (paymentId) form.set('paymentId', String(paymentId));
+    form.append('files', new Blob(['%PDF-1.4\n% e2e test file\n'], { type: 'application/pdf' }), `e2e-${category.toLowerCase()}.pdf`);
+    const r = await fetch(`${BASE}/orders/${orderId}/documents`, { method: 'POST', headers: { Cookie: cookie }, body: form });
+    return { status: r.status, data: await r.json().catch(() => null) };
+  };
+  return call;
 }
 
 const sales = await login('sales@sugacoco.test');
@@ -63,8 +73,14 @@ const orderBody = (pi) => ({
   piNumber: pi,
   piDate: new Date().toISOString().slice(0, 10),
   currency: 'INR',
-  advancePercent: 30,
-  items: [{ productName: 'Desiccated Coconut', quantity: 10, unit: 'MT', unitPrice: 2000 }],
+  advanceAmount: 6000,
+  incoterm: 'FOB',
+  manufacturingUnit: 'India',
+  destinationCountry: 'Singapore',
+  destinationPort: 'Singapore',
+  preProductionRemarks: 'Pack in 25 kg bags, E2E instruction',
+  packagingTypes: ['Bags'],
+  items: [{ productName: 'Desiccated Coconut', hsnCode: '08011100', quantity: 10, unit: 'MT', unitPrice: 2000 }],
 });
 r = await sales('POST', '/orders', { ...orderBody(`E2E-PI-${stamp}`), advancePayment: { amount: 6000, bankReference: 'E2E-UTR' } });
 check(r.status === 201, 'sales creates order with advance payment');
@@ -75,19 +91,57 @@ check(r.status === 400 && r.data.details.fields.piDate, 'impossible date rejecte
 r = await sales('POST', '/orders', { ...orderBody(`E2E-BIG-${stamp}`), items: [{ productName: 'X', quantity: 1, unit: 'MT', unitPrice: 1e14 }] });
 check(r.status === 400, 'absurd amount rejected');
 
-// ── QC cannot see prices
-r = await qc('GET', `/orders/${orderId}`);
-check(r.data.order.totalValue === undefined && r.data.items[0].unitPrice === undefined, 'QC sees no pricing');
+// ── New order fields (change request S1–S9)
+r = await sales('GET', `/orders/${orderId}`);
+check(
+  r.data.order.incoterm === 'FOB' && r.data.order.manufacturingUnit === 'India' && r.data.order.destinationPort === 'Singapore' &&
+    r.data.items[0].hsnCode === '08011100' && r.data.order.packagingTypes.join() === 'Bags' &&
+    r.data.order.advanceAmount === '6000.00' && r.data.order.balanceAmount === '14000.00',
+  'order keeps HSN, incoterm, unit, destination, packaging type; balance = total − advance',
+);
+check(r.data.documentChecklist.length === 8 && r.data.documentChecklist.every((d) => !d.isDone), 'order starts with the 8-document pre-shipment checklist');
+r = await sales('POST', '/orders', { ...orderBody(`E2E-INC-${stamp}`), incoterm: 'XYZ' });
+check(r.status === 400 && r.data.details.fields.incoterm, 'incoterm must come from the list');
+r = await sales('POST', '/orders', { ...orderBody(`E2E-CIF-${stamp}`), incoterm: 'CIF' });
+check(r.status === 400 && r.data.details.fields.shippingCharge, 'CIF order needs the shipping charge (sea freight included)');
+for (const term of ['DAP', 'DDP']) {
+  r = await sales('POST', '/orders', { ...orderBody(`E2E-${term}-${stamp}`), incoterm: term, shippingCharge: 0 });
+  check(r.status === 400 && r.data.details.fields.shippingCharge, `${term} order needs the shipping charge`);
+}
+r = await sales('POST', '/orders', { ...orderBody(`E2E-CIF-${stamp}`), incoterm: 'CIF', shippingCharge: 900 });
+check(r.status === 201, 'CIF order with shipping charge is accepted');
+const cifOrder = r.data.id;
+r = await accounts('PATCH', `/orders/${cifOrder}/amounts`, { advanceAmount: 6000, balanceAmount: 14000, shippingCharge: 0 });
+check(r.status === 400 && r.data.details.fields.shippingCharge, 'shipping charge cannot be removed from a CIF order');
+r = await sales('GET', '/options');
+check(r.data.shippingIncoterms.slice().sort().join() === 'CIF,DAP,DDP', 'CIF, DAP and DDP are the incoterms with sea freight included; FOB is not');
+r = await sales('POST', '/orders', { ...orderBody(`E2E-SHIP-${stamp}`), advanceAmount: 1000, balanceAmount: 5000, shippingCharge: 750 });
+const shipOrder = (await sales('GET', `/orders/${r.data.id}`)).data.order;
+check(shipOrder.totalValue === '20750.00' && shipOrder.advanceAmount === '1000.00' && shipOrder.balanceAmount === '5000.00', 'shipping charge is in the total; advance and balance are free amounts');
 
-// ── Accounts approves advance
+// ── QC cannot see prices, but sees the production instructions
+r = await qc('GET', `/orders/${orderId}`);
+check(r.data.order.totalValue === undefined && r.data.order.shippingCharge === undefined && r.data.items[0].unitPrice === undefined, 'QC sees no pricing');
+check(r.data.order.preProductionRemarks.includes('E2E instruction'), 'QC sees the pre-production remarks');
+
+// ── Accounts approves advance (needs PI, Quotation and SWIFT copy on the order)
 r = await accounts('GET', `/orders/${orderId}`);
 const advId = r.data.permissions.verifyPaymentId;
+check(r.data.missingAtAdvance.join() === 'PI,Quotation,SWIFT copy', 'order lists the missing PI, Quotation and SWIFT copy');
 r = await accounts('POST', `/payments/${advId}/verify`, { decision: 'APPROVED' });
 check(r.status === 400 && r.data.details.fields.amountReceived, 'approval needs the bank amount');
-r = await accounts('POST', `/payments/${advId}/verify`, { decision: 'APPROVED', amountReceived: 5000 });
-check(r.status === 400 && r.data.details.fields.remarks, 'bank amount different from amount due needs a reason');
 r = await accounts('POST', `/payments/${advId}/verify`, { decision: 'APPROVED', amountReceived: 6000 });
-check(r.status === 200 && (await status(orderId)) === 'AWAITING_QC', 'accounts approves advance → QC');
+check(r.status === 409 && String(r.data.message).includes('SWIFT copy'), 'advance cannot be approved without PI, Quotation and SWIFT copy');
+check((await sales.upload(orderId, 'PI')).status === 201 && (await sales.upload(orderId, 'QUOTATION')).status === 201, 'sales attaches PI and Quotation');
+check((await sales.upload(orderId, 'ADVANCE_VOUCHER', advId)).status === 201, 'sales attaches the SWIFT copy');
+r = await accounts('POST', `/payments/${advId}/verify`, { decision: 'APPROVED', amountReceived: 5950 });
+check(r.status === 200 && (await status(orderId)) === 'AWAITING_QC', 'accounts approves advance with the amount actually received → QC');
+
+// ── Containers can be booked while production is going on, but gate-in waits for packaging
+r = await docs('POST', `/documentation/orders/${orderId}/containers`, { bookingNo: 'BK-1', gateInDate: '2030-01-20', loadingDate: '2030-01-19' });
+check(r.status === 400 && r.data.details.fields.gateInDate, 'gate-in blocked before packaging is completed');
+r = await docs('POST', `/documentation/orders/${orderId}/containers`, { bookingNo: 'BK-1', shippingLine: 'Maersk' });
+check(r.status === 201 && (await status(orderId)) === 'AWAITING_QC', 'container booked during production; order stays with QC');
 
 // ── QC
 r = await qc('POST', `/qc/orders/${orderId}/updates`, { qcStatus: 'READY', sourcingStatus: 'IN_PROGRESS' });
@@ -106,16 +160,38 @@ r = await packaging('POST', `/packaging/orders/${orderId}/updates`, { packagingS
 check(r.status === 201 && (await status(orderId)) === 'PACKAGING_IN_PROGRESS', 'packaging in progress');
 r = await packaging('POST', `/packaging/orders/${orderId}/updates`, {
   packagingStatus: 'COMPLETED', startDate: '2030-01-16', completionDate: '2030-01-17', quantityPacked: 10, quantityUnit: 'MT',
+  packagingTypes: ['Bags', 'Pallets'],
 });
 check(r.status === 201 && (await status(orderId)) === 'READY_FOR_DOCUMENTATION', 'packaging completed → Documentation');
+check((await sales('GET', `/orders/${orderId}`)).data.order.packagingTypes.join() === 'Bags,Pallets', 'packaging team updates the type of packaging');
 
-// ── Documentation: container + loading, gate-in blocked before balance
-r = await docs('POST', `/documentation/orders/${orderId}/containers`, { containerNo: 'MSKU1234567', bookingNo: 'BK-1', gateInDate: '2030-01-20', loadingDate: '2030-01-19' });
-check(r.status === 400, 'gate-in blocked before balance payment');
+// ── Documentation: loading → gate-in FIRST → balance → BL release
+const containerId = (await docs('GET', `/orders/${orderId}`)).data.containers[0].id;
+r = await docs('PATCH', `/documentation/containers/${containerId}`, { containerNo: 'MSKU1234567', loadingDate: '2030-01-19' });
+check(r.status === 200 && (await status(orderId)) === 'DOCUMENTATION_IN_PROGRESS', 'loading recorded → documentation in progress');
 r = await sales('POST', `/orders/${orderId}/payments`, { paymentType: 'BALANCE', amount: 14000 });
-check(r.status === 409, 'balance cannot be recorded before loading');
-r = await docs('POST', `/documentation/orders/${orderId}/containers`, { containerNo: 'MSKU1234567', bookingNo: 'BK-1', loadingDate: '2030-01-19' });
-check(r.status === 201 && (await status(orderId)) === 'DOCUMENTATION_IN_PROGRESS', 'container + loading recorded');
+check(r.status === 409, 'balance cannot be recorded before gate-in');
+r = await docs('POST', `/documentation/orders/${orderId}/bill-releases`, { documentType: 'Bill of Lading', releaseStatus: 'RELEASED', releaseDate: '2030-01-22' });
+check(r.status === 409, 'BL cannot be released before the balance is approved');
+r = await docs('PATCH', `/documentation/containers/${containerId}`, { gateInDate: '2030-01-20' });
+check(r.status === 200 && (await status(orderId)) === 'DOCUMENTATION_IN_PROGRESS', 'gate-in recorded before the balance payment');
+check((await sales('GET', `/orders/${orderId}`)).data.permissions.canRecordBalance, 'after gate-in Sales can record the balance');
+
+// ── Checklist + loading photos (Documentation)
+let detail = (await docs('GET', `/orders/${orderId}`)).data;
+r = await docs('PATCH', `/documentation/checklist/${detail.documentChecklist[0].id}`, { isDone: true });
+check(r.status === 200, 'documentation ticks a checklist document');
+r = await docs('POST', `/documentation/orders/${orderId}/checklist`, { label: 'Health Certificate' });
+check(r.status === 201, 'documentation adds a document to this order\'s checklist');
+r = await docs('DELETE', `/documentation/checklist/${detail.documentChecklist[7].id}`);
+detail = (await docs('GET', `/orders/${orderId}`)).data;
+check(r.status === 200 && detail.documentChecklist.length === 8 && detail.documentChecklist.some((d) => d.label === 'Health Certificate'), 'checklist is changed for this order only');
+r = await sales('PATCH', `/documentation/checklist/${detail.documentChecklist[0].id}`, { isDone: false });
+check(r.status === 403, 'sales cannot change the checklist');
+r = await docs('POST', `/orders/${orderId}/checks/LOADING_PHOTOS`, { done: true });
+check(r.status === 200 && r.data.checks.find((c) => c.key === 'LOADING_PHOTOS').done, 'documentation marks loading photos done');
+r = await docs('POST', `/orders/${orderId}/checks/DOCS_COURIERED`, { done: true });
+check(r.status === 409, 'courier step is closed until the BL is released');
 
 // ── Sales balance → Accounts reject → re-submit → approve
 r = await sales('POST', `/orders/${orderId}/payments`, { paymentType: 'BALANCE', amount: 14000, bankReference: 'E2E-BAL' });
@@ -127,24 +203,67 @@ r = await qc('GET', `/orders/${orderId}`);
 check(r.data.history.every((h) => !h.remarks || !h.remarks.includes('Not in bank')), 'QC cannot read Accounts remarks');
 r = await docs('POST', `/documentation/orders/${orderId}/containers`, { containerNo: 'LATE1234567', loadingDate: '2030-01-19' });
 check(r.status === 409, 'no new containers after balance is recorded');
-r = await sales('POST', `/orders/${orderId}/payments`, { paymentType: 'BALANCE', amount: 14000, bankReference: 'E2E-BAL-2' });
+r = await docs('PATCH', `/documentation/containers/${containerId}`, { gateInDate: null });
+check(r.status === 400, 'gate-in cannot be removed after the balance is recorded');
+r = await docs('PATCH', `/documentation/containers/${containerId}`, { vesselName: 'MV Test', sealNo: 'SL-9' });
+check(r.status === 200, 'container details stay editable after the balance is recorded');
+
+// ── Amounts payable stay editable (no price lock)
+r = await accounts('PATCH', `/orders/${orderId}/amounts`, { advanceAmount: 6000, balanceAmount: 13800, shippingCharge: 0, remarks: 'Short shipment' });
+check(r.status === 200 && r.data.order.balanceAmount === '13800.00' && r.data.order.totalValue === '20000.00', 'accounts changes the balance payable on a running order');
+r = await qc('PATCH', `/orders/${orderId}/amounts`, { advanceAmount: 1, balanceAmount: 1, shippingCharge: 0 });
+check(r.status === 403, 'QC cannot change amounts');
+
+r = await sales('POST', `/orders/${orderId}/payments`, { paymentType: 'BALANCE', amount: 13800, bankReference: 'E2E-BAL-2' });
 check(r.status === 201 && (await status(orderId)) === 'AWAITING_BALANCE_VERIFICATION', 'sales re-submits balance');
 pid = (await accounts('GET', `/orders/${orderId}`)).data.permissions.verifyPaymentId;
-r = await accounts('POST', `/payments/${pid}/verify`, { decision: 'APPROVED', amountReceived: 14000 });
-check(r.status === 200 && (await status(orderId)) === 'AWAITING_DOCUMENT_RELEASE', 'balance approved → document release');
+r = await accounts('POST', `/payments/${pid}/verify`, { decision: 'APPROVED', amountReceived: 13790 });
+check(r.status === 200 && (await status(orderId)) === 'AWAITING_DOCUMENT_RELEASE', 'balance approved with the amount received → BL release');
 
-// ── Gate-in + bill release + complete
+// ── BL release: the order stays open
 r = await docs('POST', `/documentation/orders/${orderId}/complete`, {});
-check(r.status === 409, 'cannot complete without gate-in and release');
-const containerId = (await docs('GET', `/orders/${orderId}`)).data.containers[0].id;
-r = await docs('PATCH', `/documentation/containers/${containerId}`, { containerNo: 'MSKU1234567', bookingNo: 'BK-1', loadingDate: '2030-01-19', gateInDate: '2030-01-20' });
-check(r.status === 200, 'gate-in recorded after balance');
+check(r.status === 409, 'cannot move on before the BL is released');
 r = await docs('POST', `/documentation/orders/${orderId}/bill-releases`, { documentType: 'Bill of Lading', documentReference: 'BL-1', releaseStatus: 'RELEASED' });
 check(r.status === 400, 'release needs a date');
-r = await docs('POST', `/documentation/orders/${orderId}/bill-releases`, { documentType: 'Bill of Lading', documentReference: 'BL-1', releaseStatus: 'RELEASED', releaseDate: '2030-01-22' });
-check(r.status === 201, 'bill release recorded');
+r = await docs('POST', `/documentation/orders/${orderId}/bill-releases`, { documentType: 'Bill of Lading', blType: 'No such type', releaseStatus: 'RELEASED', releaseDate: '2030-01-22' });
+check(r.status === 400 && r.data.details.fields.blType, 'BL type must come from the list');
+r = await docs('POST', `/documentation/orders/${orderId}/bill-releases`, { documentType: 'Bill of Lading', blType: 'Original BL', documentReference: 'BL-1', releaseStatus: 'RELEASED', releaseDate: '2030-01-22' });
+check(r.status === 201, 'BL release recorded with BL type');
 r = await docs('POST', `/documentation/orders/${orderId}/complete`, {});
-check(r.status === 200 && (await status(orderId)) === 'AWAITING_FINAL_VERIFICATION', 'documentation complete → final verification');
+check(r.status === 200 && (await status(orderId)) === 'AWAITING_DELIVERY', 'BL released → order stays open for courier and delivery');
+r = await accounts('POST', `/accounts/orders/${orderId}/close`, { remarks: 'Too early' });
+check(r.status === 409, 'order cannot be completed right after the BL release');
+
+// ── Courier, email, confirmations, delivery
+r = await accounts('POST', `/orders/${orderId}/checks/COURIER_CONFIRMED`, { done: true });
+check(r.status === 409, 'accounts cannot confirm the courier before documents are couriered');
+r = await sales('POST', `/orders/${orderId}/checks/DOCS_COURIERED`, { done: true });
+check(r.status === 403, 'only documentation marks documents couriered');
+r = await docs('POST', `/orders/${orderId}/checks/DOCS_COURIERED`, { done: true, doneOn: '2030-01-23', note: 'DHL 123456' });
+check(r.status === 200 && r.data.checks.find((c) => c.key === 'DOCS_COURIERED').note === 'DHL 123456', 'documentation marks documents couriered');
+r = await accounts('GET', '/accounts/final-queue');
+check(r.data.courier.some((o) => o.id === orderId), 'couriered order shows in the Accounts courier list');
+r = await accounts('POST', `/orders/${orderId}/checks/COURIER_CONFIRMED`, { done: true });
+check(r.status === 200, 'accounts confirms the courier');
+r = await docs('POST', `/orders/${orderId}/checks/DOCS_COURIERED`, { done: false });
+check(r.status === 409, 'courier cannot be un-ticked once it is confirmed');
+r = await docs('POST', `/orders/${orderId}/checks/DOCS_EMAILED`, { done: true });
+check(r.status === 200, 'documentation confirms documents emailed to the consignee');
+r = await sales('POST', `/orders/${orderId}/checks/DOCS_RECEIVED`, { done: true });
+check(r.status === 200, 'sales confirms the customer received the documents');
+r = await sales('POST', `/orders/${orderId}/review`, { rating: 5, text: 'Too early' });
+check(r.status === 409, 'review waits until the customer has collected the shipment');
+r = await sales('POST', `/orders/${orderId}/checks/DELIVERED`, { done: true });
+check(r.status === 400 && r.data.details.fields.doneOn, 'delivery needs the collection date');
+check((await status(orderId)) === 'AWAITING_DELIVERY', 'order still open while delivery is pending');
+r = await sales('POST', `/orders/${orderId}/checks/DELIVERED`, { done: true, doneOn: '2030-02-20' });
+check(r.status === 200 && (await status(orderId)) === 'AWAITING_FINAL_VERIFICATION', 'last step ticked → delivered, awaiting completion');
+r = await sales('POST', `/orders/${orderId}/checks/DELIVERED`, { done: false });
+check(r.status === 200 && (await status(orderId)) === 'AWAITING_DELIVERY', 'un-ticking delivery re-opens the order');
+r = await sales('POST', `/orders/${orderId}/checks/DELIVERED`, { done: true, doneOn: '2030-02-21' });
+check((await status(orderId)) === 'AWAITING_FINAL_VERIFICATION', 'delivery ticked again');
+r = await qc('POST', `/orders/${orderId}/checks/LAB_REPORTS`, { done: true, note: 'Moisture and fat reports' });
+check(r.status === 200, 'lab reports can be marked at any time');
 
 // ── Tracking link (public)
 r = await sales('POST', `/orders/${orderId}/tracking-link`);
@@ -159,9 +278,15 @@ r = await sales('POST', `/orders/${orderId}/tracking-link/regenerate`);
 const token2 = r.data.link.url.split('/track/')[1];
 check((await fetch(`${BASE}/public/track/${token}`)).status === 404 && (await fetch(`${BASE}/public/track/${token2}`)).ok, 'regenerate revokes the old link');
 
-// ── Close
+// ── Completion, then the review
 r = await accounts('POST', `/accounts/orders/${orderId}/close`, { remarks: 'All good' });
-check(r.status === 200 && (await status(orderId)) === 'CLOSED', 'accounts closes order');
+check(r.status === 200 && (await status(orderId)) === 'CLOSED', 'accounts completes the order');
+r = await sales('POST', `/orders/${orderId}/checks/DELIVERED`, { done: false });
+check(r.status === 409, 'steps are locked on a completed order');
+r = await qc('POST', `/orders/${orderId}/review`, { rating: 5, text: 'Not allowed' });
+check(r.status === 403, 'only sales enters the review');
+r = await sales('POST', `/orders/${orderId}/review`, { rating: 4, text: 'Customer happy, one bag damaged' });
+check(r.status === 200 && r.data.order.reviewRating === 4 && r.data.order.reviewText.includes('happy'), 'sales enters the review after completion');
 r = await sales('POST', `/orders/${orderId}/tracking-link/regenerate`);
 check(r.status === 409, 'no new tracking link on a closed order');
 r = await sales('POST', `/orders/${orderId}/payments`, { paymentType: 'BALANCE', amount: 1 });
@@ -189,12 +314,44 @@ r = await accounts('POST', '/accounts/credits', { customerId, entryType: 'REFUND
 check(r.status === 201, 'refund within available credit');
 r = await sales('GET', `/customers/${customerId}`);
 check(r.data.credit.length === 0, 'refund reduces available credit to zero');
-r = await sales('POST', '/orders', { ...orderBody(`E2E-ZERO-${stamp}`), advancePercent: 0 });
+r = await sales('POST', '/orders', { ...orderBody(`E2E-ZERO-${stamp}`), advanceAmount: null });
 const order3 = r.data.id;
 r = await accounts('GET', `/orders/${order3}`);
-check(r.data.permissions.confirmNoPaymentType === 'ADVANCE', 'zero advance offers "no payment" confirmation');
+check(r.data.order.advanceAmount === '0.00' && r.data.order.balanceAmount === '20000.00' && r.data.permissions.confirmNoPaymentType === 'ADVANCE', 'advance is not mandatory: none entered offers "no payment" confirmation');
+r = await accounts('POST', `/accounts/orders/${order3}/confirm-no-payment`, { type: 'ADVANCE' });
+check(r.status === 409, 'order without PI and Quotation cannot go to production');
+await sales.upload(order3, 'PI');
+await sales.upload(order3, 'QUOTATION');
 r = await accounts('POST', `/accounts/orders/${order3}/confirm-no-payment`, { type: 'ADVANCE' });
 check(r.status === 200 && (await status(order3)) === 'AWAITING_QC', 'zero-advance order moves to QC');
+
+// ── Dropdown lists (MD/Admin)
+r = await sales('GET', '/options');
+check(r.status === 200 && r.data.lists.INCOTERM.join() === 'FOB,CIF,DDP,DAP' && r.data.lists.MANUFACTURING_UNIT.length === 4, 'everyone reads the dropdown lists');
+r = await sales('POST', '/options', { listKey: 'INCOTERM', label: 'EXW' });
+check(r.status === 403, 'sales cannot change dropdown lists');
+r = await admin('POST', '/options', { listKey: 'INCOTERM', label: `E2E${stamp}` });
+check(r.status === 201, 'admin adds an incoterm');
+const optionId = r.data.id;
+r = await sales('POST', '/orders', { ...orderBody(`E2E-NEWTERM-${stamp}`), incoterm: `E2E${stamp}` });
+check(r.status === 201, 'new incoterm needs no shipping charge until admin says so');
+r = await admin('PATCH', `/options/${optionId}`, { needsShipping: true });
+r = await sales('POST', '/orders', { ...orderBody(`E2E-NEWTERM2-${stamp}`), incoterm: `E2E${stamp}` });
+check(r.status === 400 && r.data.details.fields.shippingCharge, 'admin marks an incoterm as freight included → shipping charge required');
+r = await admin('POST', '/options', { listKey: 'INCOTERM', label: `e2e${stamp}` });
+check(r.status === 409, 'duplicate option refused');
+r = await admin('PATCH', `/options/${optionId}`, { isActive: false });
+check(r.status === 200 && !(await sales('GET', '/options')).data.lists.INCOTERM.includes(`E2E${stamp}`), 'hidden option leaves the forms');
+r = await admin('DELETE', `/options/${optionId}`);
+check(r.status === 200, 'admin deletes an option');
+
+// ── Price-free order sheet for QC; PI stays with people who see prices
+r = await qc('GET', `/orders/${orderId}/pdf/order-sheet`);
+check(r.status === 200 && String(r.data).startsWith('%PDF'), 'QC downloads the order sheet (PI without prices)');
+r = await qc('GET', `/orders/${orderId}/pdf/pi`);
+check(r.status === 403, 'QC cannot download the priced PI');
+r = await accounts('GET', `/orders/${orderId}/pdf/pi`);
+check(r.status === 200 && String(r.data).startsWith('%PDF'), 'accounts downloads the PI');
 
 // ── Admin cancel
 r = await sales('POST', `/orders/${order2}/cancel`, { reason: 'test' });

@@ -7,6 +7,7 @@ export type DocumentCategory =
   | 'CONTAINER_IMAGE'
   | 'LOADING_IMAGE'
   | 'QC_MEDIA'
+  | 'LAB_REPORT'
   | 'PACKAGING_IMAGE'
   | 'PACKAGING_DOC'
   | 'SHIPPING_DOC'
@@ -16,11 +17,12 @@ export type DocumentCategory =
 export const CATEGORY_LABEL: Record<DocumentCategory, string> = {
   QUOTATION: 'Quotation',
   PI: 'Proforma Invoice (PI)',
-  ADVANCE_VOUCHER: 'Advance payment voucher',
-  BALANCE_VOUCHER: 'Balance payment voucher',
+  ADVANCE_VOUCHER: 'Advance payment proof (SWIFT copy)',
+  BALANCE_VOUCHER: 'Balance payment proof',
   CONTAINER_IMAGE: 'Container image',
   LOADING_IMAGE: 'Loading image',
   QC_MEDIA: 'QC photo / report',
+  LAB_REPORT: 'Lab report',
   PACKAGING_IMAGE: 'Packaging photo',
   PACKAGING_DOC: 'Packaging document',
   SHIPPING_DOC: 'Shipping document',

@@ -58,7 +58,7 @@ const duplicateError = () =>
 /** Active products for the order form. */
 productsRouter.get('/suggestions', requirePermission('orders.create', 'products.manage'), async (_req, res) => {
   const [rows] = await pool.query<RowDataPacket[]>(
-    'SELECT id, name, default_unit AS unit FROM products WHERE is_active = 1 ORDER BY name',
+    'SELECT id, name, default_unit AS unit, hs_code AS hsCode FROM products WHERE is_active = 1 ORDER BY name',
   );
   res.json({ products: rows });
 });

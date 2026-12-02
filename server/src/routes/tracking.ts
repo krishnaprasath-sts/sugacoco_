@@ -164,7 +164,6 @@ publicRouter.get('/track/:token', async (req, res) => {
   const beforePackagingDone = currentIdx <= CUSTOMER_MILESTONES.findIndex((m) => m.key === 'PACKAGING');
 
   res.json({
-    company: env.company,
     order: {
       orderNo: o.order_no,
       piNumber: o.pi_number,

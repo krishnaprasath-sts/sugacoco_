@@ -14,6 +14,7 @@ import { usersRouter } from './routes/users.js';
 import { rolesRouter } from './routes/roles.js';
 import { customersRouter } from './routes/customers.js';
 import { productsRouter } from './routes/products.js';
+import { optionsRouter } from './routes/options.js';
 import { ordersRouter } from './routes/orders.js';
 import { paymentsRouter } from './routes/payments.js';
 import { qcRouter } from './routes/qc.js';
@@ -61,6 +62,7 @@ export function createApp() {
   app.use('/api/roles', rolesRouter);
   app.use('/api/customers', customersRouter);
   app.use('/api/products', productsRouter);
+  app.use('/api/options', optionsRouter);
   app.use('/api/orders', ordersRouter);
   app.use('/api/payments', paymentsRouter);
   app.use('/api/qc', qcRouter);

@@ -23,6 +23,9 @@ export default function RecordAdvanceDialog({ detail, type = 'ADVANCE', onClose 
   });
   const [files, setFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [fileError, setFileError] = useState(false);
+  // The advance needs its payment proof (SWIFT copy): Accounts cannot approve without it.
+  const proofRequired = type === 'ADVANCE' && !detail.documents.some((d) => d.category === 'ADVANCE_VOUCHER');
   const record = useRecordPayment(order.id);
   const refresh = useRefresh(order.id);
   const toast = useToast();
@@ -32,6 +35,10 @@ export default function RecordAdvanceDialog({ detail, type = 'ADVANCE', onClose 
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
+    if (proofRequired && !files.length) {
+      setFileError(true);
+      return;
+    }
     const amount = parseNum(values.amount);
     let paymentId: number;
     try {
@@ -81,7 +88,7 @@ export default function RecordAdvanceDialog({ detail, type = 'ADVANCE', onClose 
               value={values.amount}
               onChange={set('amount')}
               error={!!errors.amount}
-              helperText={errors.amount ?? `Expected: ${formatMoney(expected, order.currency)}`}
+              helperText={errors.amount ?? (Number(expected) > 0 ? `Payable: ${formatMoney(expected, order.currency)}. Enter what was actually received.` : 'Enter what was actually received.')}
               slotProps={{ htmlInput: { inputMode: 'decimal' } }}
             />
           </Grid>
@@ -98,7 +105,21 @@ export default function RecordAdvanceDialog({ detail, type = 'ADVANCE', onClose 
             <TextField label="Remarks" multiline minRows={2} value={values.remarks} onChange={set('remarks')} />
           </Grid>
           <Grid size={12}>
-            <FilePicker label="Attach bank voucher" hint="Optional, can be added later" files={files} onChange={setFiles} onError={(m) => toast(m, 'error')} />
+            <FilePicker
+              label={type === 'ADVANCE' ? 'Attach SWIFT copy' : 'Attach payment proof'}
+              hint={proofRequired ? 'Required: PDF or image' : 'Optional, can be added later'}
+              files={files}
+              onChange={(f) => {
+                setFiles(f);
+                setFileError(false);
+              }}
+              onError={(m) => toast(m, 'error')}
+            />
+            {fileError && (
+              <Alert severity="error" sx={{ mt: 1 }}>
+                Attach the SWIFT copy. It is needed before Accounts can approve the advance.
+              </Alert>
+            )}
           </Grid>
         </Grid>
       </DialogContent>
