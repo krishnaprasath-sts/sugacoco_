@@ -659,7 +659,7 @@ export default function OrderFormPage() {
                           setShippingMissing(false);
                         }}
                         error={!!errors.shippingCharge || shippingMissing}
-                        helperText={errors.shippingCharge ?? (shippingMissing ? 'Enter the shipping charge, or switch shipping charges off' : 'Added to the order total')}
+                        helperText={errors.shippingCharge ?? (shippingMissing ? (freightIncluded ? `Enter the shipping charge. It is mandatory for ${incoterm}.` : 'Enter the shipping charge, or switch shipping charges off') : 'Added to the order total')}
                       />
                     </Grid>
                   )}
