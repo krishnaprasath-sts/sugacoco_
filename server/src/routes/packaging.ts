@@ -10,8 +10,6 @@ import { audit } from '../services/audit.js';
 import { changeStatus, lockOrder } from '../services/workflow.js';
 import { NEWEST_FIRST, ordersInStatuses, recentlyMoved } from '../services/queue.js';
 import { notifyTeam } from '../services/notify.js';
-import { parseList } from '../services/orders.js';
-import { resolveOptions } from './options.js';
 import type { OrderStatus } from '../workflow/statuses.js';
 import { optionalDate } from '../lib/validation.js';
 
@@ -32,8 +30,6 @@ const updateSchema = z.object({
   issueType: z.enum(['SHORTAGE', 'DAMAGE', 'REWORK', 'OTHER']).optional().nullable(),
   issueReason: text(2000),
   remarks: text(5000),
-  /** Type of packaging (same field Sales fills on the order). Omitted = leave as it is. */
-  packagingTypes: z.array(z.string().trim().min(1).max(100)).max(30).optional(),
 });
 
 const TO_STATUS: Record<string, OrderStatus> = {
@@ -76,12 +72,6 @@ packagingRouter.post('/orders/:id/updates', async (req, res) => {
        body.issueType ?? null, body.issueReason, body.remarks, req.user!.id],
     );
     await conn.query('UPDATE orders SET packaging_status = ?, updated_by = ? WHERE id = ?', [body.packagingStatus, req.user!.id, orderId]);
-    if (body.packagingTypes) {
-      const [[o]] = await conn.query<RowDataPacket[]>('SELECT packaging_types FROM orders WHERE id = ?', [orderId]);
-      const types = await resolveOptions('PACKAGING_TYPE', body.packagingTypes, 'packagingTypes', parseList(o.packaging_types));
-      await conn.query('UPDATE orders SET packaging_types = ? WHERE id = ?', [types.length ? JSON.stringify(types) : null, orderId]);
-      body.packagingTypes = types;
-    }
     await audit(req, { action: 'PACKAGING_UPDATED', entityType: 'packaging_update', entityId: r.insertId, orderId, changes: body }, conn);
 
     const to = TO_STATUS[body.packagingStatus];

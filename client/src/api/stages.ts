@@ -74,8 +74,6 @@ export type PackagingInput = {
   issueType: string | null;
   issueReason: string | null;
   remarks: string | null;
-  /** Type of packaging (same field Sales fills on the order). Leave out to keep it as it is. */
-  packagingTypes?: string[];
 };
 export const ISSUE_LABEL = { SHORTAGE: 'Shortage', DAMAGE: 'Damage', REWORK: 'Rework', OTHER: 'Other' } as const;
 

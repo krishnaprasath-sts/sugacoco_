@@ -601,7 +601,7 @@ export default function OrderFormPage() {
                       ))}
                     </Stack>
                     <Typography variant="body2" sx={{ color: errors.packagingTypes ? 'error.main' : 'text.secondary' }}>
-                      {errors.packagingTypes ?? 'Tick all that apply. The Packaging team can update this.'}
+                      {errors.packagingTypes ?? 'Tick all that apply. The Packaging team sees this and cannot change it.'}
                     </Typography>
                   </Grid>
                   <Grid size={12}>
@@ -659,7 +659,7 @@ export default function OrderFormPage() {
                           setShippingMissing(false);
                         }}
                         error={!!errors.shippingCharge || shippingMissing}
-                        helperText={errors.shippingCharge ?? (shippingMissing ? 'Enter the shipping charge, or switch shipping charges off' : 'Added to the order total')}
+                        helperText={errors.shippingCharge ?? (shippingMissing ? (freightIncluded ? `Enter the shipping charge. It is mandatory for ${incoterm}.` : 'Enter the shipping charge, or switch shipping charges off') : 'Added to the order total')}
                       />
                     </Grid>
                   )}

@@ -202,7 +202,6 @@ export type OrderDetail = {
     /** BL released and every container gated in: Documentation can move the order on. */
     canCompleteRelease: boolean;
     canEditChecklist: boolean;
-    canEditPackagingTypes: boolean;
     canReview: boolean;
     canClose: boolean;
     canCancel: boolean;

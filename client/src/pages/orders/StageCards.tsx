@@ -6,7 +6,6 @@ import {
   Button,
   Card,
   CardContent,
-  Checkbox,
   Chip,
   Dialog,
   DialogActions,
@@ -101,9 +100,6 @@ export function PackagingUpdateCard({ detail }: { detail: OrderDetail }) {
     remarks: '',
   });
   const [confirm, setConfirm] = useState(false);
-  // Type of packaging: the same field Sales fills on the order; Packaging confirms or corrects it here.
-  const [types, setTypes] = useState<string[]>(order.packagingTypes);
-  const typeOptions = withSaved(useOptions().PACKAGING_TYPE, ...order.packagingTypes);
   const save = useSavePackaging(order.id);
   const toast = useToast();
   const errors = fieldErrors(save.error);
@@ -123,7 +119,6 @@ export function PackagingUpdateCard({ detail }: { detail: OrderDetail }) {
         issueType: v.packagingStatus === 'ISSUE' ? v.issueType || null : null,
         issueReason: orNull(v.issueReason),
         remarks: orNull(v.remarks),
-        packagingTypes: types,
       },
       {
         onSuccess: () => {
@@ -153,19 +148,15 @@ export function PackagingUpdateCard({ detail }: { detail: OrderDetail }) {
             <Typography variant="body2" sx={{ color: 'text.secondary', fontWeight: 600 }}>
               Type of packaging
             </Typography>
-            <Stack direction="row" sx={{ flexWrap: 'wrap', columnGap: 1.5 }}>
-              {typeOptions.map((o) => (
-                <FormControlLabel
-                  key={o}
-                  label={o}
-                  control={<Checkbox size="small" checked={types.includes(o)} onChange={(e) => setTypes((list) => (e.target.checked ? [...list, o] : list.filter((x) => x !== o)))} />}
-                />
-              ))}
-            </Stack>
-            {errors.packagingTypes ? (
-              <Typography variant="body2" sx={{ color: 'error.main' }}>{errors.packagingTypes}</Typography>
+            {/* Sales chooses this on the order; Packaging only sees it. */}
+            {order.packagingTypes.length ? (
+              <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 0.75, mt: 0.75 }}>
+                {order.packagingTypes.map((o) => (
+                  <Chip key={o} size="small" label={o} />
+                ))}
+              </Stack>
             ) : (
-              !typeOptions.length && <Typography variant="body2" sx={{ color: 'text.secondary' }}>MD/Admin adds the packaging types under Dropdown lists.</Typography>
+              <Typography variant="body2" sx={{ color: 'text.secondary' }}>Sales did not choose a packaging type for this order.</Typography>
             )}
           </Box>
           <TextField select label="Packaging status" value={v.packagingStatus} onChange={set('packagingStatus')} error={!!errors.packagingStatus} helperText={errors.packagingStatus}>

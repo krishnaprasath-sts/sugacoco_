@@ -352,8 +352,6 @@ export async function getOrderDetail(id: number, user: AuthUser) {
       /** The BL is released and every container has gated in: Documentation can move the order on. */
       canCompleteRelease: can(user, 'documentation.work') && order.status === 'AWAITING_DOCUMENT_RELEASE' && readyToShip,
       canEditChecklist: can(user, 'documentation.work') && !locked,
-      /** Packaging type: Packaging while it is their stage (Sales sets it on the order form). */
-      canEditPackagingTypes: can(user, 'packaging.work') && PACKAGING_WORKING.includes(order.status),
       /** Sales: after the customer collected the shipment, also once the order is completed. */
       canReview: can(user, 'orders.create') && order.status !== 'CANCELLED' && (delivered || order.status === 'CLOSED'),
       canClose: can(user, 'orders.close') && order.status === 'AWAITING_FINAL_VERIFICATION',
