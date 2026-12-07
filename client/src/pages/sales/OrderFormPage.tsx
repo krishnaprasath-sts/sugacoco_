@@ -601,7 +601,7 @@ export default function OrderFormPage() {
                       ))}
                     </Stack>
                     <Typography variant="body2" sx={{ color: errors.packagingTypes ? 'error.main' : 'text.secondary' }}>
-                      {errors.packagingTypes ?? 'Tick all that apply. The Packaging team can update this.'}
+                      {errors.packagingTypes ?? 'Tick all that apply. The Packaging team sees this and cannot change it.'}
                     </Typography>
                   </Grid>
                   <Grid size={12}>

@@ -16,7 +16,7 @@ import { audit, diff } from '../services/audit.js';
 export const OPTION_LISTS = [
   { key: 'INCOTERM', title: 'Incoterms', hint: 'Order form: Incoterm. Mark the ones where sea freight is included: the shipping charge is then required on the order.' },
   { key: 'MANUFACTURING_UNIT', title: 'Manufacturing units', hint: 'Customer and order form: the unit that produces the order.' },
-  { key: 'PACKAGING_TYPE', title: 'Packaging types', hint: 'Tick boxes on the order form and in the Packaging update.' },
+  { key: 'PACKAGING_TYPE', title: 'Packaging types', hint: 'Tick boxes on the order form. The Packaging team sees what Sales chose.' },
   { key: 'BL_TYPE', title: 'BL types', hint: 'Documentation: BL type when the Bill of Lading is released.' },
   { key: 'SHIPMENT_DOCUMENT', title: 'Pre-shipment documents', hint: 'The checklist every new order starts with. Documentation can change it per order.' },
 ] as const;
