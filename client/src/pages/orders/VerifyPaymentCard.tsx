@@ -46,6 +46,7 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
     bankCreditDate: '',
     bankCreditReference: '',
     amountReceived: '',
+    bankCharges: '',
     remarks: '',
   });
   const [confirm, setConfirm] = useState<Decision | null>(null);
@@ -60,6 +61,10 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
   const reportedDiffers = Math.abs(Number(payment.amount) - due) >= 0.005;
   const set = (k: keyof typeof values) => (e: React.ChangeEvent<HTMLInputElement>) => setValues({ ...values, [k]: e.target.value });
   const missingAmount = Number.isNaN(received);
+  // Bank charges: the bank deducts them from an advance, so Accounts always enters them there (0 when none).
+  const charges = parseNum(values.bankCharges);
+  const chargesTyped = values.bankCharges.trim() !== '';
+  const missingCharges = isAdvance && (!chargesTyped || Number.isNaN(charges));
 
   function submit(decision: Decision) {
     verify.mutate(
@@ -69,6 +74,7 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
         bankCreditDate: values.bankCreditDate || null,
         bankCreditReference: values.bankCreditReference.trim() || null,
         amountReceived: Number.isNaN(received) ? null : received,
+        bankCharges: chargesTyped ? (Number.isNaN(charges) ? (values.bankCharges as unknown as number) : charges) : null,
         remarks: values.remarks.trim() || null,
       },
       {
@@ -166,6 +172,20 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
             />
           </Grid>
           <Grid size={12}>
+            <TextField
+              label={`Bank charges (${currencySymbol(order.currency)})`}
+              value={values.bankCharges}
+              onChange={set('bankCharges')}
+              required={isAdvance}
+              error={!!errors.bankCharges}
+              helperText={
+                errors.bankCharges ??
+                (isAdvance ? 'What the bank deducted from this payment. Enter 0 if nothing was deducted.' : 'What the bank deducted from this payment, if anything.')
+              }
+              slotProps={{ htmlInput: { inputMode: 'decimal' } }}
+            />
+          </Grid>
+          <Grid size={12}>
             <TextField label="Bank credit date" type="date" value={values.bankCreditDate} onChange={set('bankCreditDate')} slotProps={{ inputLabel: { shrink: true } }} error={!!errors.bankCreditDate} helperText={errors.bankCreditDate} />
           </Grid>
           <Grid size={12}>
@@ -195,7 +215,7 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
           >
             Reject
           </Button>
-          <Button variant="contained" startIcon={<CheckCircleOutline />} onClick={() => setConfirm('APPROVED')} disabled={missingAmount || missing.length > 0 || verify.isPending} sx={{ flex: 1, minHeight: 38 }}>
+          <Button variant="contained" startIcon={<CheckCircleOutline />} onClick={() => setConfirm('APPROVED')} disabled={missingAmount || missingCharges || missing.length > 0 || verify.isPending} sx={{ flex: 1, minHeight: 38 }}>
             Approve
           </Button>
         </Stack>
@@ -206,7 +226,8 @@ export default function VerifyPaymentCard({ detail }: { detail: OrderDetail }) {
         <DialogContent>
           {confirm === 'APPROVED' ? (
             <Typography>
-              Confirm that {Number.isNaN(received) ? 'the amount' : m(received)} is credited in the company bank account.
+              Confirm that {Number.isNaN(received) ? 'the amount' : m(received)} is credited in the company bank account
+              {chargesTyped && !Number.isNaN(charges) && charges > 0 ? `, with bank charges of ${m(charges)}` : ''}.
               {isAdvance ? ' The order moves to QC / Production.' : ' Documentation can then release the Bill of Lading.'}
             </Typography>
           ) : (

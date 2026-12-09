@@ -7,7 +7,7 @@ import DescriptionOutlined from '@mui/icons-material/DescriptionOutlined';
 import { useMe } from '../../auth/useAuth';
 import { useDocumentationQueue, type StageRow } from '../../api/stages';
 import { formatDateTime } from '../../lib/format';
-import type { OrderStatus } from '../../workflow/statuses';
+import { QC_STATUS_LABEL, type OrderStatus, type QcStatus } from '../../workflow/statuses';
 import PageHeader from '../../components/PageHeader';
 import ListPagination from '../../components/ListPagination';
 import { usePaged } from '../../lib/usePaged';
@@ -43,7 +43,9 @@ export default function DocumentationQueuePage({ defaultTab = 'start' }: { defau
   const tabPaged = usePaged(inGroup(tab), undefined, tab);
 
   const meta = (r: StageRow) => [
-    { label: 'Containers', value: r.containerCount ?? 0 },
+    // Production (QC) status first, so Documentation can plan the booking (client change D1).
+    { label: 'Production (QC)', value: r.qcStatus ? (QC_STATUS_LABEL[r.qcStatus as QcStatus] ?? r.qcStatus) : 'Not started' },
+    { label: 'Containers', value: r.shipmentContainers != null ? `${r.containerCount ?? 0} of ${r.shipmentContainers}` : (r.containerCount ?? 0) },
     { label: 'Loaded', value: `${r.loadedCount ?? 0}/${r.containerCount ?? 0}` },
     { label: 'Gate-in', value: `${r.gatedCount ?? 0}/${r.containerCount ?? 0}` },
     { label: 'Released docs', value: r.releasedCount ?? 0 },
@@ -84,9 +86,15 @@ export default function DocumentationQueuePage({ defaultTab = 'start' }: { defau
         )}
         {tabPaged.pageItems.map((r) => {
           // Every container gated in: nothing left for Documentation until Sales records the balance.
-          const waitingForSales = r.status === 'DOCUMENTATION_IN_PROGRESS' && (r.containerCount ?? 0) > 0 && r.gatedCount === r.containerCount;
+          const waitingForSales =
+            r.status === 'DOCUMENTATION_IN_PROGRESS' &&
+            (r.containerCount ?? 0) > 0 &&
+            r.gatedCount === r.containerCount &&
+            (r.shipmentContainers == null || (r.containerCount ?? 0) >= r.shipmentContainers);
           // After the BL: Documentation's own steps are courier and email; the rest is with Accounts and Sales.
           const docsDone = tab === 'delivery' && !!r.couriered && !!r.emailed;
+          // Before the BL: Documentation checks the invoice, then waits for the sales associate to confirm it.
+          const invoiceWithSales = tab === 'release' && !!r.invoiceChecked && !r.invoiceConfirmed;
           return (
             <StageOrderCard
               key={r.id}
@@ -95,6 +103,13 @@ export default function DocumentationQueuePage({ defaultTab = 'start' }: { defau
               chips={
                 waitingForSales ? (
                   <Chip size="small" variant="outlined" label="Gated in · waiting for balance" />
+                ) : tab === 'release' ? (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color={r.invoiceConfirmed ? 'success' : 'warning'}
+                    label={r.invoiceConfirmed ? 'Invoice confirmed' : r.invoiceChecked ? 'Invoice: waiting for Sales' : 'Invoice to check'}
+                  />
                 ) : tab === 'delivery' ? (
                   <>
                     <Chip size="small" variant="outlined" color={r.couriered ? 'success' : 'warning'} label={r.couriered ? 'Couriered' : 'Courier pending'} />
@@ -103,8 +118,8 @@ export default function DocumentationQueuePage({ defaultTab = 'start' }: { defau
                 ) : undefined
               }
               action={{
-                label: tab === 'start' ? 'Start loading' : tab === 'production' ? 'Book container' : tab === 'balance' || waitingForSales || docsDone ? 'View' : 'Open',
-                primary: tab !== 'balance' && tab !== 'production' && !waitingForSales && !docsDone,
+                label: tab === 'start' ? 'Start loading' : tab === 'production' ? 'Book container' : tab === 'balance' || waitingForSales || docsDone || invoiceWithSales ? 'View' : 'Open',
+                primary: tab !== 'balance' && tab !== 'production' && !waitingForSales && !docsDone && !invoiceWithSales,
               }}
             />
           );

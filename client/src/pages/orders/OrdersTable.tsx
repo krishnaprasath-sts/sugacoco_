@@ -41,6 +41,7 @@ export default function OrdersTable({ orders, loading, showValue = true, showOwn
               </Stack>
               <Typography variant="body2" sx={{ color: 'text.secondary' }}>
                 {o.customerName} · PI no: {o.piNumber}
+                {showOwner && ` · ${[o.manufacturingUnit, o.createdByName].filter(Boolean).join(' · ')}`}
               </Typography>
               <Stack direction="row" sx={{ mt: 1, justifyContent: 'space-between', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                 <StatusChip status={o.status} />
@@ -67,6 +68,7 @@ export default function OrdersTable({ orders, loading, showValue = true, showOwn
               {hasValue && <TableCell align="right">Value</TableCell>}
               <TableCell>Status</TableCell>
               <TableCell>Last update</TableCell>
+              {showOwner && <TableCell>Unit</TableCell>}
               {showOwner && <TableCell>Sales</TableCell>}
             </TableRow>
           </TableHead>
@@ -74,7 +76,7 @@ export default function OrdersTable({ orders, loading, showValue = true, showOwn
             {loading &&
               Array.from({ length: 5 }).map((_, i) => (
                 <TableRow key={i}>
-                  <TableCell colSpan={7}>
+                  <TableCell colSpan={8}>
                     <Skeleton />
                   </TableCell>
                 </TableRow>
@@ -105,6 +107,7 @@ export default function OrdersTable({ orders, loading, showValue = true, showOwn
                   <StatusChip status={o.status} />
                 </TableCell>
                 <TableCell sx={{ color: 'text.secondary', whiteSpace: 'nowrap' }}>{formatDateTime(o.statusChangedAt)}</TableCell>
+                {showOwner && <TableCell>{o.manufacturingUnit ?? '—'}</TableCell>}
                 {showOwner && <TableCell>{o.createdByName}</TableCell>}
               </TableRow>
             ))}

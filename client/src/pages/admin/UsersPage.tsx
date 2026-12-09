@@ -60,6 +60,7 @@ function RoleChips({ user }: { user: ManagedUser }) {
   return (
     <>
       <Chip label={user.roleName} size="small" variant="outlined" />
+      {user.manufacturingUnit && <Chip label={`${user.manufacturingUnit} unit only`} size="small" color="info" variant="outlined" />}
       {!user.roleSeesPricing && user.canViewPricing && (
         <Chip label="Can see pricing" size="small" color="warning" variant="outlined" />
       )}

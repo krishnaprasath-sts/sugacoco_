@@ -3,7 +3,7 @@ import { useUrlPage, useUrlState } from '../../lib/useUrlState';
 import { Box, Card, InputAdornment, MenuItem, Stack, TextField } from '@mui/material';
 import Search from '@mui/icons-material/Search';
 import ReceiptLongOutlined from '@mui/icons-material/ReceiptLongOutlined';
-import { useOrders } from '../../api/orders';
+import { useOrderFilters, useOrders } from '../../api/orders';
 import { useDebounced } from '../../lib/useDebounced';
 import { STATUS, type OrderStatus } from '../../workflow/statuses';
 import PageHeader from '../../components/PageHeader';
@@ -29,13 +29,24 @@ export default function OrdersListPage({ overline, title, subtitle, statuses }: 
   const [statusParam, setStatusParam] = useUrlState('status');
   const status = (STATUS[statusParam as OrderStatus] ? statusParam : '') as OrderStatus | '';
   const [page, setPage] = useUrlPage();
+  // MD/Admin: the orders of one sales associate, or of one manufacturing unit.
+  const [byParam, setByParam] = useUrlState('by');
+  const [unitParam, setUnitParam] = useUrlState('unit');
+  const { data: filters } = useOrderFilters();
   const query = useDebounced(q);
   useEffect(() => {
     if (query !== urlQ) setUrlQ(query, { resetPage: true });
   }, [query, urlQ, setUrlQ]);
   const filter = statuses ?? (status ? [status] : []);
   const [pageSize] = usePageSize();
-  const { data, isPending, error, refetch } = useOrders({ q: query, status: filter, page, pageSize });
+  const { data, isPending, error, refetch } = useOrders({
+    q: query,
+    status: filter,
+    createdBy: Number(byParam) > 0 ? Number(byParam) : undefined,
+    unit: unitParam || undefined,
+    page,
+    pageSize,
+  });
 
   return (
     <Box>
@@ -63,6 +74,42 @@ export default function OrdersListPage({ overline, title, subtitle, statuses }: 
             {(Object.keys(STATUS) as OrderStatus[]).map((s) => (
               <MenuItem key={s} value={s}>
                 {STATUS[s].label}
+              </MenuItem>
+            ))}
+          </TextField>
+        )}
+        {(filters?.associates.length ?? 0) > 1 && (
+          <TextField
+            select
+            fullWidth={false}
+            size="small"
+            value={filters!.associates.some((a) => String(a.id) === byParam) ? byParam : ''}
+            onChange={(e) => setByParam(e.target.value, { resetPage: true })}
+            sx={{ width: { xs: '100%', md: 220 } }}
+            slotProps={{ select: { displayEmpty: true }, htmlInput: { 'aria-label': 'Filter by sales associate' } }}
+          >
+            <MenuItem value="">All associates</MenuItem>
+            {filters!.associates.map((a) => (
+              <MenuItem key={a.id} value={String(a.id)}>
+                {a.name}
+              </MenuItem>
+            ))}
+          </TextField>
+        )}
+        {(filters?.units.length ?? 0) > 1 && (
+          <TextField
+            select
+            fullWidth={false}
+            size="small"
+            value={filters!.units.includes(unitParam) ? unitParam : ''}
+            onChange={(e) => setUnitParam(e.target.value, { resetPage: true })}
+            sx={{ width: { xs: '100%', md: 180 } }}
+            slotProps={{ select: { displayEmpty: true }, htmlInput: { 'aria-label': 'Filter by manufacturing unit' } }}
+          >
+            <MenuItem value="">All units</MenuItem>
+            {filters!.units.map((u) => (
+              <MenuItem key={u} value={u}>
+                {u}
               </MenuItem>
             ))}
           </TextField>

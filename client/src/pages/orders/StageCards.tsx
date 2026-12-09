@@ -33,6 +33,7 @@ import LinkOffOutlined from '@mui/icons-material/LinkOffOutlined';
 import BlockOutlined from '@mui/icons-material/BlockOutlined';
 import { useOptions, withSaved, type OrderDetail } from '../../api/orders';
 import { StepRow } from './FlowCards';
+import { BookingDetails } from './ShipmentCards';
 import {
   ISSUE_LABEL,
   useApplyCredit,
@@ -104,6 +105,8 @@ export function PackagingUpdateCard({ detail }: { detail: OrderDetail }) {
   const toast = useToast();
   const errors = fieldErrors(save.error);
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
+  // Units come from the Quantity units list (MT, KG, Pcs …); a unit already used on this order stays available.
+  const units = withSaved(useOptions().QUANTITY_UNIT, v.quantityUnit, ...items.map((i) => i.unit));
   const inProgress = order.status === 'PACKAGING_IN_PROGRESS';
   const needsReason = v.packagingStatus === 'ON_HOLD' || v.packagingStatus === 'ISSUE';
 
@@ -193,7 +196,13 @@ export function PackagingUpdateCard({ detail }: { detail: OrderDetail }) {
           <TextField label="Start date" type="date" value={v.startDate} onChange={set('startDate')} error={!!errors.startDate} helperText={errors.startDate} />
           <Stack direction="row" spacing={1.5}>
             <TextField label="Quantity packed" value={v.quantityPacked} onChange={set('quantityPacked')} error={!!errors.quantityPacked} helperText={errors.quantityPacked} slotProps={{ htmlInput: { inputMode: 'decimal' } }} />
-            <TextField label="Unit" value={v.quantityUnit} onChange={set('quantityUnit')} sx={{ maxWidth: 110 }} />
+            <TextField select label="Unit" value={v.quantityUnit} onChange={set('quantityUnit')} error={!!errors.quantityUnit} helperText={errors.quantityUnit} sx={{ maxWidth: 130 }}>
+              {units.map((u) => (
+                <MenuItem key={u} value={u}>
+                  {u}
+                </MenuItem>
+              ))}
+            </TextField>
           </Stack>
           <TextField label="Completion date" type="date" value={v.completionDate} onChange={set('completionDate')} error={!!errors.completionDate} helperText={errors.completionDate} />
           <TextField label="Remarks" multiline minRows={2} value={v.remarks} onChange={set('remarks')} />
@@ -340,26 +349,35 @@ export function ContainersCard({ detail }: { detail: OrderDetail }) {
   const loadingImages = detail.documents.filter((d) => d.category === 'LOADING_IMAGE' || d.category === 'CONTAINER_IMAGE');
   const bookingOpen = permissions.canAddContainers;
   const photos = detail.checks.find((c) => c.key === 'LOADING_PHOTOS');
-  if (!containers.length && !permissions.canEditContainers) return null;
+  // One slot per container of this shipment. Older orders have no count: any number of containers can be added.
+  const planned = detail.order.shipmentContainers;
+  const emptySlots = planned == null ? 0 : Math.max(0, planned - containers.length);
+  const canAdd = bookingOpen && (planned == null || emptySlots > 0);
+  if (!containers.length && !permissions.canEditContainers && !permissions.canEditBooking && !detail.order.forwarderName) return null;
 
   return (
     <Card id="containers" sx={{ scrollMarginTop: 80 }}>
       <CardContent>
         <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 1.5, gap: 1 }}>
-          <Typography variant="subtitle1">Containers & loading ({containers.length})</Typography>
-          {bookingOpen && (
+          <Typography variant="subtitle1">
+            Container booking & loading ({containers.length}
+            {planned != null ? ` of ${planned}` : ''})
+          </Typography>
+          {canAdd && (
             <Button startIcon={<AddOutlined />} onClick={() => setEditing('new')} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>Add container</Button>
           )}
         </Stack>
-        {!containers.length && (
+        <BookingDetails detail={detail} />
+        {!containers.length && !emptySlots && (
           <Typography sx={{ color: 'text.secondary' }}>
             No container booked yet.{bookingOpen ? ' Booking can be done while production is going on.' : ''}
           </Typography>
         )}
         <Stack spacing={1.5}>
-          {containers.map((c) => (
+          {containers.map((c, idx) => (
             <Box key={c.id} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: '14px', p: 1.75 }}>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.75 }}>
+                <Chip size="small" label={`Slot ${idx + 1}`} />
                 <Typography sx={{ fontWeight: 700 }}>{c.containerNo ?? 'Container no. pending'}</Typography>
                 {c.containerSize && <Chip size="small" variant="outlined" label={c.containerSize} />}
                 <Chip size="small" variant="outlined" color={c.loadingDate ? 'success' : 'default'} label={c.loadingDate ? `Loaded ${formatDate(c.loadingDate)}` : 'Not loaded'} />
@@ -402,6 +420,23 @@ export function ContainersCard({ detail }: { detail: OrderDetail }) {
                 </Button>
               )}
             </Box>
+          ))}
+          {/* The slots of this shipment that have no container yet. */}
+          {Array.from({ length: emptySlots }).map((_, i) => (
+            <Stack
+              key={`empty-${i}`}
+              direction="row"
+              spacing={1}
+              sx={{ alignItems: 'center', border: '1px dashed', borderColor: 'divider', borderRadius: '14px', px: 1.75, py: 1.25, flexWrap: 'wrap', rowGap: 0.5 }}
+            >
+              <Chip size="small" variant="outlined" label={`Slot ${containers.length + i + 1}`} />
+              <Typography sx={{ color: 'text.secondary' }}>No container booked yet</Typography>
+              {canAdd && i === 0 && (
+                <Button size="small" startIcon={<AddOutlined />} onClick={() => setEditing('new')} sx={{ ml: 'auto !important' }}>
+                  Add container
+                </Button>
+              )}
+            </Stack>
           ))}
         </Stack>
         {/* Loading photos: uploaded in Documents, then marked as done here. */}
@@ -518,7 +553,13 @@ export function BillReleaseCard({ detail }: { detail: OrderDetail }) {
   const complete = useCompleteDocumentation(detail.order.id);
   const toast = useToast();
   if (!billReleases.length && !permissions.canRelease) return null;
-  const allGated = containers.length > 0 && containers.every((c) => c.containerNo && c.loadingDate && c.gateInDate);
+  const allGated =
+    containers.length > 0 &&
+    containers.every((c) => c.containerNo && c.loadingDate && c.gateInDate) &&
+    (detail.order.shipmentContainers == null || containers.length >= detail.order.shipmentContainers);
+  // The invoice is checked by Documentation and confirmed by Sales before the BL goes out.
+  const invoiceOk = detail.checks.some((c) => c.key === 'INVOICE_CONFIRMED' && c.done);
+  const hasForwarder = !!detail.order.forwarderName;
   const released = billReleases.some((b) => b.releaseStatus === 'RELEASED');
   // The BL is released while the order waits for it; afterwards the records can still be corrected.
   const atRelease = permissions.canRelease && detail.order.status === 'AWAITING_DOCUMENT_RELEASE';
@@ -557,6 +598,26 @@ export function BillReleaseCard({ detail }: { detail: OrderDetail }) {
         {atRelease && (
           <>
             <Stack spacing={0.5} sx={{ mt: 2 }}>
+              <CheckRow ok={invoiceOk} label="Invoice checked and confirmed by Sales" />
+              {!invoiceOk && (
+                <Button
+                  size="small"
+                  onClick={() => document.getElementById('invoice-check')?.scrollIntoView({ behavior: 'smooth' })}
+                  sx={{ alignSelf: 'flex-start', ml: 3, minHeight: 30 }}
+                >
+                  Go to Invoice check
+                </Button>
+              )}
+              <CheckRow ok={hasForwarder} label="Freight forwarder entered" />
+              {!hasForwarder && (
+                <Button
+                  size="small"
+                  onClick={() => document.getElementById('containers')?.scrollIntoView({ behavior: 'smooth' })}
+                  sx={{ alignSelf: 'flex-start', ml: 3, minHeight: 30 }}
+                >
+                  Enter it in Container booking
+                </Button>
+              )}
               <CheckRow ok={allGated} label="All containers loaded with gate-in date" />
               {!allGated && (
                 <Button

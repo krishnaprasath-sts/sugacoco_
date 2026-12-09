@@ -358,7 +358,10 @@ export function EditAmountsButton({ detail }: { detail: OrderDetail }) {
   const toast = useToast();
   const errors = fieldErrors(save.error);
   // Saved with the order, so it still holds after the incoterm is renamed or removed from the list.
+  // Sea freight included (CIF, DAP, DDP): a shipping charge can be entered, it is optional. FOB has none;
+  // an older order that already carries one can still have it corrected or taken off.
   const freightIncluded = order.freightIncluded;
+  const showShipping = freightIncluded || Number(order.shippingCharge ?? 0) > 0;
   if (!permissions.canEditAmounts) return null;
   const symbol = currencySymbol(order.currency);
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
@@ -402,13 +405,15 @@ export function EditAmountsButton({ detail }: { detail: OrderDetail }) {
           <Grid container spacing={2}>
             <Grid size={12}>{field('advanceAmount', 'Advance payable')}</Grid>
             <Grid size={12}>{field('balanceAmount', 'Balance payable')}</Grid>
-            <Grid size={12}>
-              {field(
-                'shippingCharge',
-                'Shipping charge',
-                `${freightIncluded ? `Required for ${order.incoterm} (sea freight included). ` : ''}Order total becomes ${formatMoney(newTotal, order.currency)} (products + shipping)`,
-              )}
-            </Grid>
+            {showShipping && (
+              <Grid size={12}>
+                {field(
+                  'shippingCharge',
+                  'Shipping charge',
+                  `${freightIncluded ? 'Optional. ' : `${order.incoterm ?? 'This incoterm'} does not include sea freight: the charge can only be lowered or removed. `}Order total becomes ${formatMoney(newTotal, order.currency)} (products + shipping)`,
+                )}
+              </Grid>
+            )}
             <Grid size={12}>
               <TextField label="Reason" multiline minRows={2} value={v.remarks} onChange={set('remarks')} placeholder="e.g. short shipment, bank charges, revised invoice" />
             </Grid>

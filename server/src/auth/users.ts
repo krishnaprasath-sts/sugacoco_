@@ -12,6 +12,8 @@ export type AuthUser = {
   roleName: string;
   permissions: Permission[];
   canViewPricing: boolean;
+  /** Set = this user works for one manufacturing unit and sees only its orders. */
+  manufacturingUnit: string | null;
 };
 
 type UserRow = RowDataPacket & {
@@ -23,6 +25,7 @@ type UserRow = RowDataPacket & {
   role_name: string;
   permissions: string | null;
   can_view_pricing: number;
+  manufacturing_unit: string | null;
   is_active: number;
   token_version: number;
 };
@@ -31,7 +34,7 @@ type UserRow = RowDataPacket & {
 const SELECT_USER = `
   SELECT u.id, u.name, u.email, u.password_hash, r.code AS role, r.name AS role_name,
          (SELECT GROUP_CONCAT(rp.permission) FROM role_permissions rp WHERE rp.role_id = u.role_id) AS permissions,
-         u.can_view_pricing, u.is_active, u.token_version
+         u.can_view_pricing, u.manufacturing_unit, u.is_active, u.token_version
   FROM users u JOIN roles r ON r.id = u.role_id`;
 
 export async function findUserByEmail(email: string) {
@@ -64,6 +67,7 @@ export function toAuthUser(row: UserRow): AuthUser {
     roleName: row.role_name,
     permissions,
     canViewPricing: seesPricing(permissions, row.can_view_pricing),
+    manufacturingUnit: row.manufacturing_unit || null,
   };
 }
 

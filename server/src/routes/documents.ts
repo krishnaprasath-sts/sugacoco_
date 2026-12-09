@@ -12,6 +12,7 @@ import { audit } from '../services/audit.js';
 import { assertEditable, lockOrder } from '../services/workflow.js';
 import { canUpload, canView, DOCUMENT_CATEGORIES } from '../workflow/documents.js';
 import { removeFiles, resolveStored, storedName, upload, verifySignature } from '../lib/upload.js';
+import { assertOrderVisible } from '../services/access.js';
 
 export const documentsRouter = Router();
 documentsRouter.use(requireAuth);
@@ -69,11 +70,15 @@ documentsRouter.post('/orders/:id/documents', upload.array('files', 10), async (
 documentsRouter.get('/documents/:id/download', async (req, res) => {
   const id = parse(idParam, req.params.id);
   const [[doc]] = await pool.query<RowDataPacket[]>(
-    'SELECT id, category, original_name, stored_name, mime_type FROM order_documents WHERE id = ? AND deleted_at IS NULL',
+    'SELECT id, order_id, category, original_name, stored_name, mime_type FROM order_documents WHERE id = ? AND deleted_at IS NULL',
     [id],
   );
   // Same 404 for "missing" and "not allowed", so file ids can't be probed.
   if (!doc || !canView(req.user!, doc.category)) throw new HttpError(404, 'File not found');
+  // Files of an order the user may not see (another associate's, another unit's) are not theirs to open.
+  await assertOrderVisible(req.user!, doc.order_id).catch(() => {
+    throw new HttpError(404, 'File not found');
+  });
   const full = resolveStored(doc.stored_name);
   if (!fs.existsSync(full)) throw new HttpError(404, 'File not found');
 

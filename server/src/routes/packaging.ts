@@ -12,6 +12,8 @@ import { NEWEST_FIRST, ordersInStatuses, recentlyMoved } from '../services/queue
 import { notifyTeam } from '../services/notify.js';
 import type { OrderStatus } from '../workflow/statuses.js';
 import { optionalDate } from '../lib/validation.js';
+import { orderScope } from '../services/access.js';
+import { resolveOptions } from './options.js';
 
 export const packagingRouter = Router();
 packagingRouter.use(requireAuth, requirePermission('packaging.work'));
@@ -63,6 +65,15 @@ packagingRouter.post('/orders/:id/updates', async (req, res) => {
       fields.completionDate = 'Completion date is before the start date';
     }
     if (Object.keys(fields).length) throw new HttpError(400, 'Please check the highlighted fields', { fields });
+    // The unit comes from the Quantity units list (P1). A unit saved on an earlier update of this order can stay.
+    if (body.quantityUnit) {
+      const [used] = await conn.query<RowDataPacket[]>(
+        `SELECT quantity_unit AS unit FROM packaging_updates WHERE order_id = ? AND quantity_unit IS NOT NULL
+         UNION SELECT unit FROM order_items WHERE order_id = ?`,
+        [orderId, orderId],
+      );
+      body.quantityUnit = (await resolveOptions('QUANTITY_UNIT', [body.quantityUnit], 'quantityUnit', used.map((u) => String(u.unit))))[0];
+    }
 
     const [r] = await conn.query<ResultSetHeader>(
       `INSERT INTO packaging_updates (order_id, packaging_status, start_date, completion_date, quantity_packed, quantity_unit,
@@ -93,16 +104,19 @@ packagingRouter.post('/orders/:id/updates', async (req, res) => {
   res.status(201).json({ ok: true });
 });
 
-packagingRouter.get('/queue', async (_req, res) => {
+packagingRouter.get('/queue', async (req, res) => {
   const media = `(SELECT COUNT(*) FROM order_documents d WHERE d.order_id = o.id AND d.deleted_at IS NULL
                     AND d.category IN ('PACKAGING_IMAGE','PACKAGING_DOC')) AS mediaCount,
                  (SELECT p.quantity_packed FROM packaging_updates p WHERE p.order_id = o.id ORDER BY p.id DESC LIMIT 1) AS quantityPacked`;
-  const active = await ordersInStatuses(PACKAGING_WORKING, NEWEST_FIRST, media);
-  const sent = await recentlyMoved(PACKAGING_WORKING, 'READY_FOR_DOCUMENTATION', 5);
+  // A unit user (e.g. Thailand Packaging) sees only the orders of that unit (AD3, AD4).
+  const active = await ordersInStatuses(PACKAGING_WORKING, NEWEST_FIRST, media, req.user!);
+  const sent = await recentlyMoved(PACKAGING_WORKING, 'READY_FOR_DOCUMENTATION', 5, req.user!);
+  const unit = orderScope(req.user!, 'so');
   const [[{ sentTotal }]] = await pool.query<RowDataPacket[]>(
     `SELECT COUNT(DISTINCT order_id) AS sentTotal FROM order_status_history
-     WHERE from_status IN (${PACKAGING_WORKING.map(() => '?').join(',')}) AND to_status = 'READY_FOR_DOCUMENTATION'`,
-    PACKAGING_WORKING,
+     WHERE from_status IN (${PACKAGING_WORKING.map(() => '?').join(',')}) AND to_status = 'READY_FOR_DOCUMENTATION'
+       AND order_id IN (SELECT so.id FROM orders so WHERE ${unit.sql})`,
+    [...PACKAGING_WORKING, ...unit.params],
   );
   res.json({
     active: active.map((r) => ({ ...r, mediaCount: Number(r.mediaCount) })),
@@ -121,11 +135,14 @@ packagingRouter.get('/sent', async (req, res) => {
   const { page, pageSize, q } = parse(sentQuery, req.query);
   const marks = PACKAGING_WORKING.map(() => '?').join(',');
   // Search: find the matching order ids first (each test runs on one table), then keep the hand-overs of those orders.
-  const where = q
-    ? `WHERE s.order_id IN (
+  const scope = orderScope(req.user!, 'so');
+  const where = `WHERE s.order_id IN (SELECT so.id FROM orders so WHERE ${scope.sql})${
+    q
+      ? ` AND s.order_id IN (
          SELECT o.id FROM orders o WHERE o.order_no LIKE ? OR o.pi_number LIKE ?
            OR o.customer_id IN (SELECT cs.id FROM customers cs WHERE cs.company_name LIKE ?))`
-    : '';
+      : ''
+  }`;
   const like = q ? Array(3).fill(`%${q.replace(/[\\%_]/g, '\\$&')}%`) : [];
   // When each order was handed over comes from the history index alone.
   const from = `FROM (SELECT order_id, MAX(changed_at) AS sentAt FROM order_status_history
@@ -144,9 +161,9 @@ packagingRouter.get('/sent', async (req, res) => {
      FROM (SELECT s.order_id, s.sentAt ${from} ORDER BY s.sentAt DESC, s.order_id DESC LIMIT ? OFFSET ?) pg
      JOIN orders o ON o.id = pg.order_id JOIN customers c ON c.id = o.customer_id
      ORDER BY pg.sentAt DESC, o.id DESC`,
-    [...PACKAGING_WORKING, ...like, pageSize, (page - 1) * pageSize],
+    [...PACKAGING_WORKING, ...scope.params, ...like, pageSize, (page - 1) * pageSize],
   );
-  const [[{ total }]] = await pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total ${from}`, [...PACKAGING_WORKING, ...like]);
+  const [[{ total }]] = await pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total ${from}`, [...PACKAGING_WORKING, ...scope.params, ...like]);
   res.json({ orders: rows.map((r) => ({ ...r, mediaCount: Number(r.mediaCount) })), total: Number(total), page, pageSize });
 });
 

@@ -21,8 +21,10 @@ export type Customer = {
   createdAt: string;
   orderCount?: number;
   lastOrderDate?: string | null;
+  /** Who added the customer (customer list). */
+  createdByName?: string | null;
 };
-export type CustomerInput = Omit<Customer, 'id' | 'createdAt' | 'orderCount' | 'lastOrderDate'>;
+export type CustomerInput = Omit<Customer, 'id' | 'createdAt' | 'orderCount' | 'lastOrderDate' | 'createdByName'>;
 export type Credit = { currency: string; available: string };
 
 export function useCustomers(params: { q?: string; page?: number; pageSize?: number }) {

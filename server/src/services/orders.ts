@@ -8,7 +8,9 @@ import { HttpError } from '../middleware/error.js';
 import { canView, uploadCategoriesAt } from '../workflow/documents.js';
 import { isLocked, STATUS_PERMISSION, type OrderStatus } from '../workflow/statuses.js';
 import { closureChecklist } from '../routes/accounts.js';
-import { DELIVERY_CHECKS, getChecks } from './checks.js';
+import { DELIVERY_CHECKS, getChecks, RELEASE_GATE_STAGES } from './checks.js';
+import { orderScope } from './access.js';
+import { refundsOf } from './refunds.js';
 
 const QC_WORKING: OrderStatus[] = ['AWAITING_QC', 'QC_IN_PROGRESS', 'WAITING_FOR_MATERIALS', 'AWAITING_QUALITY_CHECK'];
 const PACKAGING_WORKING: OrderStatus[] = ['AWAITING_PACKAGING', 'PACKAGING_IN_PROGRESS', 'PACKAGING_ON_HOLD', 'PACKAGING_ISSUE'];
@@ -27,6 +29,25 @@ export const BOOKING_STAGES: OrderStatus[] = [...QC_WORKING, ...PACKAGING_WORKIN
 export const GATE_IN_STAGES: OrderStatus[] = DOCS_EDITABLE.filter((s) => !QC_WORKING.includes(s) && !PACKAGING_WORKING.includes(s));
 /** The BL is recorded once the balance is approved, and can be corrected until the order is completed. */
 export const RELEASE_STAGES: OrderStatus[] = ['AWAITING_DOCUMENT_RELEASE', 'AWAITING_DELIVERY', 'AWAITING_FINAL_VERIFICATION'];
+/** The BL of this shipment is out: its containers count as sent. */
+export const SHIPPED_STATUSES: OrderStatus[] = ['AWAITING_DELIVERY', 'AWAITING_FINAL_VERIFICATION', 'CLOSED'];
+
+/**
+ * Every container of this shipment is booked and has gated in. When the shipment has a container count,
+ * all of them must be there: 1 of 2 gated in is not "all".
+ */
+export async function allContainersGatedIn(db: Pool | PoolConnection, orderId: number) {
+  const [[r]] = await db.query<RowDataPacket[]>(
+    `SELECT o.shipment_containers AS planned,
+            (SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = o.id) AS n,
+            (SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = o.id AND cb.gate_in_date IS NOT NULL) AS gated
+     FROM orders o WHERE o.id = ?`,
+    [orderId],
+  );
+  if (!r) return false;
+  const n = Number(r.n);
+  return n > 0 && n === Number(r.gated) && (r.planned == null || n >= Number(r.planned));
+}
 
 /**
  * Files that must be on the order before the advance can be approved (change request S5, S7): PI and Quotation,
@@ -112,6 +133,8 @@ const ORDER_COLUMNS = `
   o.destination_port AS destinationPort,
   o.remarks, o.pre_production_remarks AS preProductionRemarks, o.status, o.status_changed_at AS statusChangedAt, o.qc_status AS qcStatus,
   o.expected_ready_date AS expectedReadyDate, o.packaging_status AS packagingStatus, o.packaging_types AS packagingTypes,
+  o.containers_total AS containersTotal, o.shipment_containers AS shipmentContainers,
+  COALESCE(o.shipment_group_id, o.id) AS shipmentGroupId, o.shipment_no AS shipmentNo, o.forwarder_name AS forwarderName,
   o.created_by AS createdBy, cu.name AS createdByName, o.created_at AS createdAt, o.updated_at AS updatedAt,
   o.closed_at AS closedAt, o.closure_remarks AS closureRemarks,
   o.review_rating AS reviewRating, o.review_text AS reviewText, o.reviewed_at AS reviewedAt,
@@ -186,7 +209,8 @@ export async function getOrderDetail(id: number, user: AuthUser) {
               p.bank_reference AS bankReference, p.payer_bank AS payerBank, p.remarks, p.status,
               u.name AS recordedByName, p.recorded_at AS recordedAt,
               v.decision, v.remarks AS verificationRemarks, v.verified_at AS verifiedAt, vu.name AS verifiedByName,
-              v.amount_received AS amountReceived, v.bank_credit_date AS bankCreditDate, v.bank_credit_reference AS bankCreditReference
+              v.amount_received AS amountReceived, v.bank_charges AS bankCharges, v.bank_credit_date AS bankCreditDate,
+              v.bank_credit_reference AS bankCreditReference
        FROM payments p
        JOIN users u ON u.id = p.recorded_by
        LEFT JOIN payment_verifications v ON v.id = (
@@ -238,6 +262,22 @@ export async function getOrderDetail(id: number, user: AuthUser) {
     [id],
   );
   const checks = await getChecks(pool, id, order.status, user);
+  // Every shipment of this order (one row when it ships in one go). An associate only ever opens their own order,
+  // and every shipment of it is theirs; a unit user sees the shipments of their unit.
+  const shipmentScope = orderScope(user, 's');
+  const [shipments] = await pool.query<RowDataPacket[]>(
+    `SELECT s.id, s.order_no AS orderNo, s.shipment_no AS shipmentNo, s.shipment_containers AS containers, s.status,
+            (SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = s.id) AS booked
+     FROM orders s WHERE COALESCE(s.shipment_group_id, s.id) = ? AND ${shipmentScope.sql} ORDER BY s.shipment_no, s.id`,
+    [order.shipmentGroupId, ...shipmentScope.params],
+  );
+  const live = shipments.filter((s) => s.status !== 'CANCELLED');
+  const containersPlanned = live.reduce((n, s) => n + Number(s.containers ?? 0), 0);
+  const containersShipped = live.filter((s) => SHIPPED_STATUSES.includes(s.status)).reduce((n, s) => n + Number(s.containers ?? 0), 0);
+  const containersLeft = order.containersTotal == null ? 0 : Math.max(0, Number(order.containersTotal) - containersPlanned);
+  let refunds: RowDataPacket[] = [];
+  if (user.canViewPricing) refunds = await refundsOf(pool, id);
+  const openRefund = refunds.find((r) => ['REQUESTED', 'APPROVED', 'REFUNDED'].includes(r.status));
   order.packagingTypes = parseList(order.packagingTypes);
   order.freightIncluded = order.freightIncluded === 1;
 
@@ -249,7 +289,12 @@ export async function getOrderDetail(id: number, user: AuthUser) {
   const hasPendingAdvance = payments.some((p) => p.paymentType === 'ADVANCE' && p.status === 'PENDING');
   const hasApprovedAdvance = payments.some((p) => p.paymentType === 'ADVANCE' && p.status === 'APPROVED');
   const hasOpenBalance = payments.some((p) => p.paymentType === 'BALANCE' && (p.status === 'PENDING' || p.status === 'APPROVED'));
-  const allGated = containers.length > 0 && containers.every((c) => c.gateInDate);
+  const allGated =
+    containers.length > 0 && containers.every((c) => c.gateInDate) &&
+    (order.shipmentContainers == null || containers.length >= Number(order.shipmentContainers));
+  const done = (key: string) => checks.some((c) => c.key === key && c.done);
+  // Invoice check before the BL release (S5, D6): Documentation checks it, Sales confirms.
+  const invoiceWaitingForSales = RELEASE_GATE_STAGES.includes(order.status) && done('INVOICE_CHECKED') && !done('INVOICE_CONFIRMED');
   // Asked separately from `payments`, which is loaded only for people who see prices.
   const [[advanceRows]] = await pool.query<RowDataPacket[]>(
     `SELECT COUNT(*) AS n FROM payments WHERE order_id = ? AND payment_type = 'ADVANCE' AND status = 'PENDING'`,
@@ -284,7 +329,9 @@ export async function getOrderDetail(id: number, user: AuthUser) {
       ? 'payments.verify'
       : order.status === 'DOCUMENTATION_IN_PROGRESS' && allGated
         ? 'payments.record'
-        : STATUS_PERMISSION[order.status];
+        : order.status === 'AWAITING_DOCUMENT_RELEASE' && invoiceWaitingForSales
+          ? 'orders.create'
+          : STATUS_PERMISSION[order.status];
   // After the BL is released several teams each have steps to tick: it is your turn while one of yours is open.
   const openDelivery = checks.filter((c) => DELIVERY_CHECKS.includes(c.key) && !c.done);
   const yourTurn = order.status === 'AWAITING_DELIVERY' ? openDelivery.some((c) => c.canToggle) : !!waitingOn && can(user, waitingOn);
@@ -298,13 +345,19 @@ export async function getOrderDetail(id: number, user: AuthUser) {
       ? 'ACCOUNTS'
       : order.status === 'DOCUMENTATION_IN_PROGRESS' && allGated
         ? 'SALES'
-        : order.status === 'AWAITING_DELIVERY'
-          ? ((openDelivery.find((c) => !c.waitingFor) ?? openDelivery[0])?.team ?? null)
-          : null;
+        : order.status === 'AWAITING_DOCUMENT_RELEASE' && invoiceWaitingForSales
+          ? 'SALES'
+          : order.status === 'AWAITING_DELIVERY'
+            ? ((openDelivery.find((c) => !c.waitingFor) ?? openDelivery[0])?.team ?? null)
+            : null;
   const advanceStage = order.status === 'AWAITING_ADVANCE_VERIFICATION' || order.status === 'ADVANCE_REJECTED';
   const missingAtAdvanceList = advanceStage ? await missingAtAdvance(pool, id) : [];
   // What the BL step needs before the order can move on (same as POST /documentation/orders/:id/complete).
-  const readyToShip = containers.length > 0 && containers.every((c) => c.containerNo && c.loadingDate && c.gateInDate) && released;
+  const readyToShip =
+    containers.length > 0 && containers.every((c) => c.containerNo && c.loadingDate && c.gateInDate) && released &&
+    done('INVOICE_CONFIRMED') && !!order.forwarderName;
+  const isSales = can(user, 'orders.create', 'payments.record');
+  const isFinance = can(user, 'credits.manage', 'payments.verify');
   return {
     order: user.canViewPricing ? order : stripPricing(order, FINANCIAL_ORDER_FIELDS),
     customer,
@@ -320,6 +373,16 @@ export async function getOrderDetail(id: number, user: AuthUser) {
     documentChecklist: documentChecklist.map((k) => ({ ...k, isDone: k.isDone === 1 })),
     checks,
     credits,
+    /** Refund requests on this order, newest first (only for people who see prices). */
+    refunds,
+    /** Every shipment of the order, and how many of its containers are planned / sent. */
+    shipment: {
+      list: shipments.map((s) => ({ ...s, containers: s.containers == null ? null : Number(s.containers), booked: Number(s.booked) })),
+      containersTotal: order.containersTotal == null ? null : Number(order.containersTotal),
+      containersPlanned,
+      containersShipped,
+      containersLeft,
+    },
     cancellation: cancellation ?? null,
     // Everyone working on the order sees what is still open before it can be completed.
     closureChecklist: ['AWAITING_DELIVERY', 'AWAITING_FINAL_VERIFICATION'].includes(order.status)
@@ -352,6 +415,14 @@ export async function getOrderDetail(id: number, user: AuthUser) {
       /** The BL is released and every container has gated in: Documentation can move the order on. */
       canCompleteRelease: can(user, 'documentation.work') && order.status === 'AWAITING_DOCUMENT_RELEASE' && readyToShip,
       canEditChecklist: can(user, 'documentation.work') && !locked,
+      /** Documentation: freight forwarder and the number of containers in this shipment. */
+      canEditBooking: can(user, 'documentation.work') && docsStage,
+      /** Sales registers the next shipment while containers of the order are not in any shipment yet. */
+      canAddShipment: can(user, 'orders.create') && containersLeft > 0 && live.length > 0,
+      canRequestRefund: isSales && user.canViewPricing && !openRefund,
+      canDecideRefund: isFinance && user.canViewPricing && openRefund?.status === 'REQUESTED',
+      canConfirmRefund: isFinance && user.canViewPricing && openRefund?.status === 'APPROVED',
+      canCloseRefund: isSales && user.canViewPricing && openRefund?.status === 'REFUNDED',
       /** Sales: after the customer collected the shipment, also once the order is completed. */
       canReview: can(user, 'orders.create') && order.status !== 'CANCELLED' && (delivered || order.status === 'CLOSED'),
       canClose: can(user, 'orders.close') && order.status === 'AWAITING_FINAL_VERIFICATION',

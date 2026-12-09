@@ -12,6 +12,7 @@ export type DocumentCategory =
   | 'PACKAGING_DOC'
   | 'SHIPPING_DOC'
   | 'LOADING_BILL'
+  | 'COURIER_SCAN'
   | 'OTHER';
 
 export const CATEGORY_LABEL: Record<DocumentCategory, string> = {
@@ -27,6 +28,7 @@ export const CATEGORY_LABEL: Record<DocumentCategory, string> = {
   PACKAGING_DOC: 'Packaging document',
   SHIPPING_DOC: 'Shipping document',
   LOADING_BILL: 'Container loading bill',
+  COURIER_SCAN: 'Couriered documents (scanned copy)',
   OTHER: 'Other',
 };
 

@@ -14,7 +14,10 @@ import { audit } from './audit.js';
 import { notifyTeam } from './notify.js';
 import { changeStatus, lockOrder } from './workflow.js';
 
-export const CHECK_KEYS = ['LAB_REPORTS', 'LOADING_PHOTOS', 'DOCS_COURIERED', 'COURIER_CONFIRMED', 'DOCS_EMAILED', 'DOCS_RECEIVED', 'DELIVERED'] as const;
+export const CHECK_KEYS = [
+  'LAB_REPORTS', 'LOADING_PHOTOS', 'INVOICE_CHECKED', 'INVOICE_CONFIRMED',
+  'DOCS_COURIERED', 'COURIER_CONFIRMED', 'DOCS_EMAILED', 'DOCS_RECEIVED', 'DELIVERED',
+] as const;
 export type CheckKey = (typeof CHECK_KEYS)[number];
 
 type CheckDef = {
@@ -24,8 +27,8 @@ type CheckDef = {
   perms: Permission[];
   /** The team shown as "waiting for" while this step is open. */
   team: Department;
-  /** any = while the order is open · production = from QC onwards · delivery = after the BL is released. */
-  stage: 'any' | 'production' | 'delivery';
+  /** any = while the order is open · production = from QC onwards · release = from packed until the BL is released · delivery = after the BL is released. */
+  stage: 'any' | 'production' | 'release' | 'delivery';
   /** Another step that must be done first. */
   needs?: CheckKey;
   dateLabel?: string;
@@ -40,6 +43,15 @@ export const CHECKS: CheckDef[] = [
     noteLabel: 'Notes', hint: 'Optional. Can be filled in at any time, before or after production.',
   },
   { key: 'LOADING_PHOTOS', label: 'Loading photos uploaded', perms: ['documentation.work'], team: 'DOCUMENTATION', stage: 'production' },
+  // Invoice check before the BL release (S5, D6): Documentation checks the invoice, Sales confirms it, then the BL can be released.
+  {
+    key: 'INVOICE_CHECKED', label: 'Invoice checked by Documentation', perms: ['documentation.work'], team: 'DOCUMENTATION', stage: 'release',
+    noteLabel: 'Invoice no. / notes', hint: 'Check the invoice and upload it under Shipping documents. The sales associate is then asked to confirm it.',
+  },
+  {
+    key: 'INVOICE_CONFIRMED', label: 'Invoice confirmed by Sales', perms: ['orders.create'], team: 'SALES', stage: 'release', needs: 'INVOICE_CHECKED',
+    noteLabel: 'Notes', hint: 'The Bill of Lading can be released only after this confirmation.',
+  },
   {
     key: 'DOCS_COURIERED', label: 'Documents couriered to the customer', perms: ['documentation.work'], team: 'DOCUMENTATION', stage: 'delivery',
     dateLabel: 'Courier date', noteLabel: 'Courier name and tracking no.',
@@ -63,10 +75,15 @@ const DEF = Object.fromEntries(CHECKS.map((c) => [c.key, c])) as Record<CheckKey
 /** The steps that must all be done before the order can be completed. */
 export const DELIVERY_CHECKS = CHECKS.filter((c) => c.stage === 'delivery').map((c) => c.key);
 const DELIVERY_STAGES: OrderStatus[] = ['AWAITING_DELIVERY', 'AWAITING_FINAL_VERIFICATION'];
+/** Where the invoice is checked and confirmed: from "packed" until the BL is released. */
+export const RELEASE_GATE_STAGES: OrderStatus[] = [
+  'READY_FOR_DOCUMENTATION', 'DOCUMENTATION_IN_PROGRESS', 'AWAITING_BALANCE_VERIFICATION', 'BALANCE_REJECTED', 'AWAITING_DOCUMENT_RELEASE',
+];
 
 function stageOpen(def: CheckDef, status: OrderStatus) {
   if (isLocked(status)) return false;
   if (def.stage === 'delivery') return DELIVERY_STAGES.includes(status);
+  if (def.stage === 'release') return RELEASE_GATE_STAGES.includes(status);
   if (def.stage === 'production') return ORDER_STATUSES.indexOf(status) >= ORDER_STATUSES.indexOf('AWAITING_QC');
   return true;
 }
@@ -94,6 +111,7 @@ export async function getChecks(db: Pool | PoolConnection, orderId: number, stat
       key: def.key,
       label: def.label,
       team: def.team,
+      stage: def.stage,
       delivery: def.stage === 'delivery',
       done: done(def.key),
       doneOn: row?.done ? row.doneOn : null,
@@ -120,6 +138,7 @@ export const checkDone = (key: CheckKey) =>
  * Same rules as the order page (services/orders.ts):
  *  - advance payable but no payment recorded yet → Sales (Accounts has nothing to approve);
  *  - every container gated in → Sales records the balance (Accounts, if none is payable);
+ *  - invoice checked by Documentation while the BL waits → Sales confirms the invoice;
  *  - after the BL release → Documentation (courier, email), then Accounts (courier), then Sales (documents received, delivery).
  */
 export const NEXT_TEAM_SQL = `CASE
@@ -130,7 +149,9 @@ export const NEXT_TEAM_SQL = `CASE
   WHEN o.status = 'DOCUMENTATION_IN_PROGRESS'
        AND EXISTS (SELECT 1 FROM container_bookings cb WHERE cb.order_id = o.id)
        AND NOT EXISTS (SELECT 1 FROM container_bookings cb WHERE cb.order_id = o.id AND cb.gate_in_date IS NULL)
+       AND (o.shipment_containers IS NULL OR (SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = o.id) >= o.shipment_containers)
        THEN IF(o.balance_amount = 0, 'ACCOUNTS', 'SALES')
+  WHEN o.status = 'AWAITING_DOCUMENT_RELEASE' AND ${checkDone('INVOICE_CHECKED')} AND NOT ${checkDone('INVOICE_CONFIRMED')} THEN 'SALES'
   WHEN o.status = 'AWAITING_DELIVERY' THEN
        CASE WHEN NOT ${checkDone('DOCS_COURIERED')} OR NOT ${checkDone('DOCS_EMAILED')} THEN 'DOCUMENTATION'
             WHEN NOT ${checkDone('COURIER_CONFIRMED')} THEN 'ACCOUNTS'
@@ -150,7 +171,19 @@ export async function setCheck(
   const { status } = await lockOrder(conn, orderId);
   if (!can(user, ...def.perms)) throw new HttpError(403, 'You do not have permission for this step');
   if (!stageOpen(def, status)) {
-    throw new HttpError(409, def.stage === 'delivery' ? 'This step opens after the Bill of Lading is released' : 'This step cannot be changed at the current stage of the order');
+    throw new HttpError(
+      409,
+      def.stage === 'delivery'
+        ? 'This step opens after the Bill of Lading is released'
+        : def.stage === 'release'
+          ? 'The invoice is checked once packaging is completed, before the Bill of Lading is released'
+          : 'This step cannot be changed at the current stage of the order',
+    );
+  }
+  if (def.stage === 'release' && !input.done) {
+    // The BL was released on the strength of this confirmation: it cannot be withdrawn afterwards.
+    const [[released]] = await conn.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM bill_releases WHERE order_id = ? AND release_status = 'RELEASED'`, [orderId]);
+    if (released.n > 0) throw new HttpError(409, 'The Bill of Lading is already released, so the invoice check cannot be withdrawn');
   }
   const rows = await loadRows(conn, orderId);
   const isDone = (k: CheckKey) => rows.get(k)?.done === 1;
@@ -182,6 +215,10 @@ export async function setCheck(
       permissions: ['payments.verify'],
       creator: true,
     });
+  } else if (input.done && key === 'INVOICE_CHECKED') {
+    await notifyTeam(conn, user.id, orderId, { title: 'Invoice checked: please confirm it', message: note, permissions: [], creator: true });
+  } else if (input.done && key === 'INVOICE_CONFIRMED') {
+    await notifyTeam(conn, user.id, orderId, { title: 'Invoice confirmed by Sales', message: 'The Bill of Lading can be released once the balance is approved', permissions: ['documentation.work'] });
   } else if (input.done && (key === 'DOCS_EMAILED' || key === 'COURIER_CONFIRMED' || key === 'LOADING_PHOTOS' || key === 'LAB_REPORTS')) {
     await notifyTeam(conn, user.id, orderId, { title: def.label, message: note, permissions: [], creator: true });
   }

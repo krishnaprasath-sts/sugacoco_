@@ -16,13 +16,14 @@ export const DOCUMENT_CATEGORIES = [
   'PACKAGING_DOC',
   'SHIPPING_DOC',
   'LOADING_BILL',
+  'COURIER_SCAN',
   'OTHER',
 ] as const;
 export type DocumentCategory = (typeof DOCUMENT_CATEGORIES)[number];
 
 /** Files that show prices or payments. Hidden from QC/Packaging unless allowed to see pricing. */
 // Shipping documents, loading bills and "other" files often carry invoice values too.
-export const FINANCIAL_CATEGORIES: readonly DocumentCategory[] = ['QUOTATION', 'PI', 'ADVANCE_VOUCHER', 'BALANCE_VOUCHER', 'SHIPPING_DOC', 'LOADING_BILL', 'OTHER'];
+export const FINANCIAL_CATEGORIES: readonly DocumentCategory[] = ['QUOTATION', 'PI', 'ADVANCE_VOUCHER', 'BALANCE_VOUCHER', 'SHIPPING_DOC', 'LOADING_BILL', 'COURIER_SCAN', 'OTHER'];
 
 /**
  * Who may upload what, and from which stage on (`from` = the order must have reached this status).
@@ -36,6 +37,8 @@ const UPLOAD_RULES: { perm: Permission; categories: readonly DocumentCategory[];
   { perm: 'packaging.work', categories: ['PACKAGING_IMAGE', 'PACKAGING_DOC'], from: 'AWAITING_PACKAGING' },
   // Documentation books containers while production is going on, so its files open at the same time.
   { perm: 'documentation.work', categories: ['LOADING_IMAGE', 'CONTAINER_IMAGE', 'SHIPPING_DOC', 'LOADING_BILL', 'OTHER'], from: 'AWAITING_QC' },
+  // Scanned copy of the documents couriered to the customer (D5): once the BL is released.
+  { perm: 'documentation.work', categories: ['COURIER_SCAN'], from: 'AWAITING_DELIVERY' },
 ];
 
 export function uploadCategoriesAt(user: AuthUser, status: OrderStatus): readonly DocumentCategory[] {

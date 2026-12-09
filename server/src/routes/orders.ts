@@ -17,7 +17,9 @@ import { amount, optionalDate, quantity, requiredDate, unitPrice } from '../lib/
 import { availableCredit } from '../services/credit.js';
 import { CHECK_KEYS, setCheck } from '../services/checks.js';
 import { notifyTeam } from '../services/notify.js';
-import { activeOptions, assertShippingCharge, freightIncluded, resolveOptions } from './options.js';
+import { activeOptions, freightIncluded, resolveOptions } from './options.js';
+import { assertCustomerVisible, assertOrderVisible, orderScope, ownOnly } from '../services/access.js';
+import { allContainersGatedIn } from '../services/orders.js';
 
 export const ordersRouter = Router();
 ordersRouter.use(requireAuth);
@@ -41,7 +43,7 @@ const itemSchema = z.object({
   hsnCode: optionalText(20),
   specification: optionalText(5000),
   quantity: quantity('Enter a quantity above 0'),
-  unit: z.string().trim().min(1).max(20).default('MT'),
+  unit: z.string().trim().min(1).max(100).default('MT'),
   quantityMt: z.coerce.number().nonnegative().max(1e9).optional().nullable(),
   unitPrice: unitPrice('Enter the unit price'),
 });
@@ -77,8 +79,27 @@ const orderSchema = z.object({
   /** Instructions for production: shown to QC and Packaging. */
   preProductionRemarks: optionalText(5000),
   packagingTypes: z.array(z.string().trim().min(1).max(100)).max(30).optional().default([]),
+  /** Containers of the whole order (S2). */
+  containersTotal: z.coerce.number({ error: 'Enter the number of containers' }).int('Enter a whole number').min(1, 'Enter the number of containers').max(999, 'Too many').optional().nullable(),
+  /** Containers going in this shipment. Left out = all that are still open. Fewer = the rest goes in a later shipment. */
+  shipmentContainers: z.coerce.number({ error: 'Enter the number of containers' }).int('Enter a whole number').min(1, 'At least 1').max(999, 'Too many').optional().nullable(),
+  /** Registering the next shipment of an existing order: the id of any shipment of that order. */
+  shipmentOf: z.coerce.number().int().positive().optional().nullable(),
 });
 type OrderInput = z.infer<typeof orderSchema>;
+
+/** Shipping and Production section (S6): nothing in it is optional. */
+function assertShippingSection(input: OrderInput, opts: { needsTotal: boolean }) {
+  const fields: Record<string, string> = {};
+  if (!input.incoterm) fields.incoterm = 'Choose the incoterm';
+  if (!input.manufacturingUnit) fields.manufacturingUnit = 'Choose the manufacturing unit';
+  if (!input.destinationCountry) fields.destinationCountry = 'Enter the destination country';
+  if (!input.destinationPort) fields.destinationPort = 'Enter the destination port';
+  if (!input.packagingTypes.length) fields.packagingTypes = 'Tick at least one packaging method';
+  if (opts.needsTotal && !input.containersTotal) fields.containersTotal = 'Enter the number of containers';
+  if (!input.preProductionRemarks) fields.preProductionRemarks = 'Enter the pre-production remarks';
+  if (Object.keys(fields).length) throw new HttpError(400, 'Please check the highlighted fields', { fields });
+}
 
 const listQuery = z.object({
   q: z.string().trim().max(100).optional(),
@@ -91,6 +112,9 @@ const listQuery = z.object({
     .optional()
     .transform((v) => v === '1' || v === 'true'),
   customerId: z.coerce.number().int().positive().optional(),
+  /** MD/Admin: the orders of one sales associate, or of one manufacturing unit (AD1, AD2). */
+  createdBy: z.coerce.number().int().positive().optional(),
+  unit: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });
@@ -119,7 +143,8 @@ function calculate(input: OrderInput, creditApplied = 0) {
 }
 
 /** Dropdown values must come from the MD/Admin lists. `keep` = what the order already has. */
-async function resolveLists(input: OrderInput, keep: { incoterm?: string | null; manufacturingUnit?: string | null; packagingTypes?: string[] } = {}) {
+async function resolveLists(input: OrderInput, keep: { incoterm?: string | null; manufacturingUnit?: string | null; packagingTypes?: string[]; units?: string[] } = {}) {
+  for (const item of input.items) item.unit = (await resolveOptions("QUANTITY_UNIT", [item.unit], `items.${input.items.indexOf(item)}.unit`, keep.units ?? []))[0];
   const one = async (key: 'INCOTERM' | 'MANUFACTURING_UNIT', field: 'incoterm' | 'manufacturingUnit') => {
     const value = input[field];
     if (!value) return;
@@ -156,10 +181,39 @@ async function resolveProducts(input: OrderInput, keep: string[] = []) {
   if (Object.keys(fields).length) throw new HttpError(400, 'Please check the highlighted fields', { fields });
 }
 
-async function assertCustomer(customerId: number) {
+async function assertCustomer(req: { user?: Express.Request['user'] }, customerId: number) {
   const [[c]] = await pool.query<RowDataPacket[]>('SELECT id FROM customers WHERE id = ? AND is_active = 1', [customerId]);
-  if (!c) throw new HttpError(400, 'Please check the highlighted fields', { fields: { customerId: 'Customer not found' } });
+  // An associate can only pick their own customers.
+  const visible = c ? await assertCustomerVisible(req.user!, customerId).then(() => true, () => false) : false;
+  if (!visible) throw new HttpError(400, 'Please check the highlighted fields', { fields: { customerId: 'Customer not found' } });
 }
+
+// ───────────── Part shipments ─────────────
+
+type ShipmentRow = RowDataPacket & {
+  id: number; orderNo: string; customerId: number; piNumber: string; currency: string;
+  total: number | null; containers: number | null; shipmentNo: number; status: OrderStatus;
+};
+
+/** Locks every shipment of the order `orderId` belongs to. Shipment 1 comes first. */
+async function lockShipments(conn: PoolConnection, orderId: number) {
+  const [[row]] = await conn.query<RowDataPacket[]>('SELECT COALESCE(shipment_group_id, id) AS groupId FROM orders WHERE id = ?', [orderId]);
+  if (!row) throw new HttpError(404, 'Order not found');
+  const [rows] = await conn.query<ShipmentRow[]>(
+    `SELECT id, order_no AS orderNo, customer_id AS customerId, pi_number AS piNumber, currency, containers_total AS total,
+            shipment_containers AS containers, shipment_no AS shipmentNo, status
+     FROM orders WHERE COALESCE(shipment_group_id, id) = ? ORDER BY shipment_no, id FOR UPDATE`,
+    [row.groupId],
+  );
+  return { groupId: Number(row.groupId), rows };
+}
+
+/** Containers already planned in the other shipments of the group (cancelled shipments do not count). */
+const plannedElsewhere = (rows: ShipmentRow[], exceptId?: number) =>
+  rows.filter((r) => r.id !== exceptId && r.status !== 'CANCELLED').reduce((n, r) => n + Number(r.containers ?? 0), 0);
+
+const containerFieldError = (field: 'containersTotal' | 'shipmentContainers', message: string) =>
+  new HttpError(400, 'Please check the highlighted fields', { fields: { [field]: message } });
 
 async function insertItems(conn: PoolConnection, orderId: number, items: ReturnType<typeof calculate>['items']) {
   for (const i of items) {
@@ -178,10 +232,29 @@ const isDuplicate = (err: unknown) => (err as { code?: string })?.code === 'ER_D
 
 // ───────────── Routes ─────────────
 
+/** For the All Orders filters (AD1, AD2): who registers orders, and the units. */
+ordersRouter.get('/filters', async (req, res) => {
+  if (ownOnly(req.user!)) return res.json({ associates: [], units: [] });
+  const [associates] = await pool.query<RowDataPacket[]>(
+    'SELECT u.id, u.name FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.created_by = u.id) ORDER BY u.name',
+  );
+  res.json({ associates, units: req.user!.manufacturingUnit ? [req.user!.manufacturingUnit] : await activeOptions(pool, 'MANUFACTURING_UNIT') });
+});
+
 ordersRouter.get('/', async (req, res) => {
-  const { q, status, mine, customerId, page, pageSize } = parse(listQuery, req.query);
-  const where: string[] = [];
-  const params: unknown[] = [];
+  const { q, status, mine, customerId, createdBy, unit, page, pageSize } = parse(listQuery, req.query);
+  // Own orders only for an associate, own unit only for a unit user (services/access.ts).
+  const scope = orderScope(req.user!);
+  const where: string[] = [scope.sql];
+  const params: unknown[] = [...scope.params];
+  if (createdBy) {
+    where.push('o.created_by = ?');
+    params.push(createdBy);
+  }
+  if (unit) {
+    where.push('o.manufacturing_unit = ?');
+    params.push(unit);
+  }
   if (q) {
     // Customer names are matched once in the (small) customers table, so the orders scan stays on one index.
     where.push('(o.order_no LIKE ? OR o.pi_number LIKE ? OR o.customer_id IN (SELECT cs.id FROM customers cs WHERE cs.company_name LIKE ?))');
@@ -199,7 +272,7 @@ ordersRouter.get('/', async (req, res) => {
     where.push('o.customer_id = ?');
     params.push(customerId);
   }
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const whereSql = `WHERE ${where.join(' AND ')}`;
 
   // Every order has a customer and a creator, so the count needs only the orders table.
   const [[count]] = await pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM orders o ${whereSql}`, params);
@@ -208,6 +281,8 @@ ordersRouter.get('/', async (req, res) => {
     `SELECT o.id, o.order_no AS orderNo, o.pi_number AS piNumber, o.pi_date AS piDate, o.currency,
             o.total_value AS totalValue, o.status, o.status_changed_at AS statusChangedAt,
             o.qc_status AS qcStatus, o.packaging_status AS packagingStatus, o.expected_ready_date AS expectedReadyDate,
+            o.manufacturing_unit AS manufacturingUnit, o.shipment_no AS shipmentNo, o.shipment_containers AS shipmentContainers,
+            o.containers_total AS containersTotal,
             c.id AS customerId, c.company_name AS customerName, u.name AS createdByName, o.created_at AS createdAt
      FROM (SELECT o.id FROM orders o ${whereSql} ORDER BY o.status_changed_at DESC, o.id DESC LIMIT ? OFFSET ?) pg
      JOIN orders o ON o.id = pg.id
@@ -222,9 +297,10 @@ ordersRouter.get('/', async (req, res) => {
 /** Count of orders per status (for dashboards). */
 ordersRouter.get('/summary', async (req, res) => {
   const mine = req.query.mine === '1';
+  const scope = orderScope(req.user!);
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT status, COUNT(*) AS count FROM orders ${mine ? 'WHERE created_by = ?' : ''} GROUP BY status`,
-    mine ? [req.user!.id] : [],
+    `SELECT o.status, COUNT(*) AS count FROM orders o WHERE ${scope.sql} ${mine ? 'AND o.created_by = ?' : ''} GROUP BY o.status`,
+    mine ? [...scope.params, req.user!.id] : scope.params,
   );
   res.json({ counts: Object.fromEntries(rows.map((r) => [r.status, Number(r.count)])) });
 });
@@ -236,28 +312,61 @@ ordersRouter.get('/:id', async (req, res) => {
 ordersRouter.post('/', requirePermission('orders.create'), async (req, res) => {
   const input = parse(orderSchema, req.body);
   const advancePayment = req.body?.advancePayment ? parse(advancePaymentSchema, req.body.advancePayment) : null;
-  await assertCustomer(input.customerId);
+  // The next shipment of an order the user may see (their own, for an associate).
+  if (input.shipmentOf) await assertOrderVisible(req.user!, input.shipmentOf);
+  assertShippingSection(input, { needsTotal: !input.shipmentOf });
+  await assertCustomer(req, input.customerId);
   await resolveProducts(input);
   await resolveLists(input);
-  // CIF, DAP, DDP: sea freight is included, so the shipping charge must be entered. Not needed for FOB.
+  // A unit user registers orders for their own unit only.
+  if (req.user!.manufacturingUnit && input.manufacturingUnit !== req.user!.manufacturingUnit) {
+    throw new HttpError(400, 'Please check the highlighted fields', { fields: { manufacturingUnit: `You work for ${req.user!.manufacturingUnit}` } });
+  }
+  // CIF, DAP, DDP: sea freight is included, so a shipping charge can be entered (optional). FOB has none.
   const freight = await freightIncluded(pool, input.incoterm);
-  assertShippingCharge(freight, input.incoterm, input.shippingCharge);
-  const calc = calculate(input);
+  if (!freight) input.shippingCharge = null;
 
   try {
     const id = await withTransaction(async (conn) => {
+      // Shipment 1 of a new order, or shipment n of an existing one (same customer, PI and currency).
+      let shipment: { groupId: number | null; no: number; total: number; containers: number; rootNo: string | null } = {
+        groupId: null, no: 1, total: input.containersTotal ?? 1, containers: input.shipmentContainers ?? input.containersTotal ?? 1, rootNo: null,
+      };
+      if (input.shipmentOf) {
+        const { groupId, rows } = await lockShipments(conn, input.shipmentOf);
+        const root = rows[0];
+        if (root.status === 'CANCELLED' && rows.every((r) => r.status === 'CANCELLED')) throw new HttpError(409, 'This order is cancelled');
+        const total = Number(root.total ?? input.containersTotal ?? 0);
+        if (!total) throw containerFieldError('containersTotal', 'Enter the number of containers of the whole order');
+        const left = total - plannedElsewhere(rows);
+        if (left <= 0) throw new HttpError(409, 'Every container of this order is already in a shipment');
+        const containers = input.shipmentContainers ?? left;
+        if (containers > left) throw containerFieldError('shipmentContainers', `Only ${left} container${left === 1 ? ' is' : 's are'} left on this order`);
+        input.customerId = root.customerId;
+        input.piNumber = root.piNumber;
+        input.currency = root.currency as OrderInput['currency'];
+        // An older order without a container count gets it now.
+        if (!root.total) await conn.query('UPDATE orders SET containers_total = ?, updated_at = updated_at WHERE COALESCE(shipment_group_id, id) = ?', [total, groupId]);
+        shipment = { groupId, no: Math.max(...rows.map((r) => r.shipmentNo)) + 1, total, containers, rootNo: root.orderNo };
+      } else if (shipment.containers > shipment.total) {
+        throw containerFieldError('shipmentContainers', 'Cannot be more than the containers of the whole order');
+      }
+      const calc = calculate(input);
+
       const [result] = await conn.query<ResultSetHeader>(
         `INSERT INTO orders (customer_id, pi_number, pi_date, currency, total_value, shipping_charge, advance_percent, advance_amount,
                              balance_amount, payment_terms, incoterm, freight_included, manufacturing_unit, destination_country, destination_port,
-                             remarks, pre_production_remarks, packaging_types, status, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AWAITING_ADVANCE_VERIFICATION', ?)`,
+                             remarks, pre_production_remarks, packaging_types, containers_total, shipment_containers, shipment_group_id, shipment_no,
+                             status, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AWAITING_ADVANCE_VERIFICATION', ?)`,
         [input.customerId, input.piNumber, input.piDate, input.currency, toDecimal(calc.total), toDecimal(calc.shipping), calc.advancePercent,
          toDecimal(calc.advance), toDecimal(calc.balance), input.paymentTerms, input.incoterm, freight ? 1 : 0, input.manufacturingUnit,
-         input.destinationCountry, input.destinationPort, input.remarks, input.preProductionRemarks, listJson(input.packagingTypes), req.user!.id],
+         input.destinationCountry, input.destinationPort, input.remarks, input.preProductionRemarks, listJson(input.packagingTypes),
+         shipment.total, shipment.containers, shipment.groupId, shipment.no, req.user!.id],
       );
       const orderId = result.insertId;
-      const orderNo = `SC-${new Date().getUTCFullYear()}-${String(orderId).padStart(5, '0')}`;
-      await conn.query('UPDATE orders SET order_no = ? WHERE id = ?', [orderNo, orderId]);
+      const orderNo = shipment.rootNo ? `${shipment.rootNo}-S${shipment.no}` : `SC-${new Date().getUTCFullYear()}-${String(orderId).padStart(5, '0')}`;
+      await conn.query('UPDATE orders SET order_no = ?, shipment_group_id = COALESCE(shipment_group_id, id) WHERE id = ?', [orderNo, orderId]);
       await insertItems(conn, orderId, calc.items);
       // Every order starts with the standard pre-shipment document checklist; Documentation can change it per order.
       const documents = await activeOptions(conn, 'SHIPMENT_DOCUMENT');
@@ -278,9 +387,9 @@ ordersRouter.post('/', requirePermission('orders.create'), async (req, res) => {
 
       await audit(req, {
         action: 'ORDER_CREATED', entityType: 'order', entityId: orderId, orderId,
-        changes: { orderNo, ...input, totalValue: calc.total, shippingCharge: calc.shipping, advanceAmount: calc.advance, balanceAmount: calc.balance, advancePayment },
+        changes: { orderNo, ...input, shipmentNo: shipment.no, totalValue: calc.total, shippingCharge: calc.shipping, advanceAmount: calc.advance, balanceAmount: calc.balance, advancePayment },
       }, conn);
-      await recordStatus(conn, req, orderId, null, 'AWAITING_ADVANCE_VERIFICATION', 'Order registered and sent to Accounts');
+      await recordStatus(conn, req, orderId, null, 'AWAITING_ADVANCE_VERIFICATION', shipment.no > 1 ? `Shipment ${shipment.no} registered and sent to Accounts` : 'Order registered and sent to Accounts');
       return { orderId, paymentId };
     });
     res.status(201).json({ id: id.orderId, advancePaymentId: id.paymentId });
@@ -293,19 +402,47 @@ ordersRouter.post('/', requirePermission('orders.create'), async (req, res) => {
 ordersRouter.patch('/:id', requirePermission('orders.create'), async (req, res) => {
   const id = parse(idParam, req.params.id);
   const input = parse(orderSchema, req.body);
-  await assertCustomer(input.customerId);
   const before = await getOrderRow(id);
-  const [oldItems] = await pool.query<RowDataPacket[]>('SELECT product_name FROM order_items WHERE order_id = ?', [id]);
+  assertShippingSection(input, { needsTotal: before.shipmentNo === 1 });
+  await assertCustomer(req, input.customerId);
+  const [oldItems] = await pool.query<RowDataPacket[]>('SELECT product_name, unit FROM order_items WHERE order_id = ?', [id]);
   await resolveProducts(input, oldItems.map((r) => String(r.product_name)));
-  await resolveLists(input, { incoterm: before.incoterm, manufacturingUnit: before.manufacturingUnit, packagingTypes: parseList(before.packagingTypes) });
+  await resolveLists(input, {
+    incoterm: before.incoterm, manufacturingUnit: before.manufacturingUnit, packagingTypes: parseList(before.packagingTypes),
+    units: oldItems.map((r) => String(r.unit)),
+  });
   const freight = await freightIncluded(pool, input.incoterm, { incoterm: before.incoterm, freightIncluded: before.freightIncluded === 1 });
-  assertShippingCharge(freight, input.incoterm, input.shippingCharge);
+  if (!freight) input.shippingCharge = null;
 
   try {
     await withTransaction(async (conn) => {
+      // The whole order (every shipment) is locked: container counts are checked across the shipments.
+      const { groupId, rows: shipments } = await lockShipments(conn, id);
       const { status } = await lockOrder(conn, id);
       if (!(await salesCanEdit(id, status))) {
         throw new HttpError(409, 'This order can no longer be edited (advance payment already approved or order moved on)');
+      }
+      const self = shipments.find((s) => s.id === id)!;
+      const root = shipments[0];
+      const others = plannedElsewhere(shipments, id);
+      // Shipment 1 carries the container count of the whole order; later shipments follow it.
+      const total = self.shipmentNo === 1 ? Number(input.containersTotal) : Number(root.total ?? 0);
+      const containers = input.shipmentContainers ?? Math.max(1, total - others);
+      if (total < others + containers) {
+        throw self.shipmentNo === 1 && !input.shipmentContainers
+          ? containerFieldError('containersTotal', `The other shipments of this order already have ${others} container${others === 1 ? '' : 's'}`)
+          : containerFieldError('shipmentContainers', `Only ${Math.max(0, total - others)} left on this order`);
+      }
+      if (shipments.length > 1) {
+        // Customer, PI number and currency belong to the whole order.
+        if (self.shipmentNo > 1) {
+          input.customerId = root.customerId;
+          input.piNumber = root.piNumber;
+          input.currency = root.currency as OrderInput['currency'];
+        } else if (input.customerId !== self.customerId || input.piNumber !== self.piNumber || input.currency !== self.currency) {
+          const field = input.customerId !== self.customerId ? 'customerId' : input.piNumber !== self.piNumber ? 'piNumber' : 'currency';
+          throw new HttpError(400, 'Please check the highlighted fields', { fields: { [field]: 'This order has more than one shipment, so this cannot be changed' } });
+        }
       }
       // Read credit inside the lock so a credit verified at the same moment can't give wrong totals.
       const [[locked]] = await conn.query<RowDataPacket[]>('SELECT customer_id, currency, credit_applied_amount FROM orders WHERE id = ?', [id]);
@@ -333,11 +470,12 @@ ordersRouter.patch('/:id', requirePermission('orders.create'), async (req, res) 
       await conn.query(
         `UPDATE orders SET customer_id = ?, pi_number = ?, pi_date = ?, currency = ?, total_value = ?, shipping_charge = ?, advance_percent = ?,
                 advance_amount = ?, balance_amount = ?, payment_terms = ?, incoterm = ?, freight_included = ?, manufacturing_unit = ?, destination_country = ?,
-                destination_port = ?, remarks = ?, pre_production_remarks = ?, packaging_types = ?, updated_by = ? WHERE id = ?`,
+                destination_port = ?, remarks = ?, pre_production_remarks = ?, packaging_types = ?, shipment_containers = ?, updated_by = ? WHERE id = ?`,
         [input.customerId, input.piNumber, input.piDate, input.currency, toDecimal(calc.total), toDecimal(calc.shipping), calc.advancePercent,
          toDecimal(calc.advance), toDecimal(calc.balance), input.paymentTerms, input.incoterm, freight ? 1 : 0, input.manufacturingUnit, input.destinationCountry,
-         input.destinationPort, input.remarks, input.preProductionRemarks, listJson(input.packagingTypes), req.user!.id, id],
+         input.destinationPort, input.remarks, input.preProductionRemarks, listJson(input.packagingTypes), containers, req.user!.id, id],
       );
+      if (total) await conn.query('UPDATE orders SET containers_total = ?, updated_at = updated_at WHERE COALESCE(shipment_group_id, id) = ?', [total, groupId]);
       await conn.query('DELETE FROM order_items WHERE order_id = ?', [id]);
       await insertItems(conn, id, calc.items);
 
@@ -348,6 +486,7 @@ ordersRouter.patch('/:id', requirePermission('orders.create'), async (req, res) 
         paymentTerms: input.paymentTerms, incoterm: input.incoterm, manufacturingUnit: input.manufacturingUnit,
         destinationCountry: input.destinationCountry, destinationPort: input.destinationPort,
         remarks: input.remarks, preProductionRemarks: input.preProductionRemarks,
+        containersTotal: total || null, shipmentContainers: containers,
       });
       await audit(req, { action: 'ORDER_UPDATED', entityType: 'order', entityId: id, orderId: id, changes: { ...changes, items: input.items } }, conn);
     });
@@ -384,14 +523,8 @@ ordersRouter.post('/:id/payments', requirePermission('payments.record'), async (
           : 'Balance payment can be recorded once Documentation records gate-in for every container',
       );
     }
-    if (type === 'BALANCE') {
-      const [[gated]] = await conn.query<RowDataPacket[]>(
-        'SELECT COUNT(*) AS total, SUM(gate_in_date IS NOT NULL) AS gated FROM container_bookings WHERE order_id = ?',
-        [id],
-      );
-      if (!gated.total || Number(gated.gated) < gated.total) {
-        throw new HttpError(409, 'Balance payment is recorded after gate-in. Documentation has not recorded gate-in for all containers yet.');
-      }
+    if (type === 'BALANCE' && !(await allContainersGatedIn(conn, id))) {
+      throw new HttpError(409, 'Balance payment is recorded after gate-in. Documentation has not recorded gate-in for all containers yet.');
     }
     const [[open]] = await conn.query<RowDataPacket[]>(
       `SELECT COUNT(*) AS n FROM payments WHERE order_id = ? AND payment_type = ? AND status IN ('PENDING','APPROVED')`,
@@ -474,8 +607,10 @@ ordersRouter.patch('/:id/amounts', requirePermission('payments.verify', 'orders.
        FROM orders WHERE id = ?`,
       [id],
     );
-    // The shipping charge cannot be taken off an order whose incoterm includes sea freight.
-    assertShippingCharge(o.freightIncluded === 1, o.incoterm, body.shippingCharge);
+    // No shipping charge on an incoterm without sea freight (FOB), unless the order already carries one.
+    if (o.freightIncluded !== 1 && body.shippingCharge > 0 && Number(o.shippingCharge) === 0) {
+      throw new HttpError(400, 'Please check the highlighted fields', { fields: { shippingCharge: `There is no shipping charge on ${o.incoterm ?? 'this incoterm'}` } });
+    }
     const [[lines]] = await conn.query<RowDataPacket[]>('SELECT COALESCE(SUM(line_total), 0) AS n FROM order_items WHERE order_id = ?', [id]);
     const total = round2(Number(lines.n) + body.shippingCharge);
     const after = {

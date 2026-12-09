@@ -23,6 +23,11 @@ export type OrderListRow = {
   customerName: string;
   createdByName: string;
   createdAt: string;
+  manufacturingUnit: string | null;
+  /** 1 for the first (or only) shipment of an order; later part shipments count up. */
+  shipmentNo: number;
+  shipmentContainers: number | null;
+  containersTotal: number | null;
 };
 
 export type OrderItem = {
@@ -40,9 +45,20 @@ export type OrderItem = {
 
 /** A yes/no step on an order (lab reports, loading photos, courier, email, delivery …). */
 export type OrderCheck = {
-  key: 'LAB_REPORTS' | 'LOADING_PHOTOS' | 'DOCS_COURIERED' | 'COURIER_CONFIRMED' | 'DOCS_EMAILED' | 'DOCS_RECEIVED' | 'DELIVERED';
+  key:
+    | 'LAB_REPORTS'
+    | 'LOADING_PHOTOS'
+    | 'INVOICE_CHECKED'
+    | 'INVOICE_CONFIRMED'
+    | 'DOCS_COURIERED'
+    | 'COURIER_CONFIRMED'
+    | 'DOCS_EMAILED'
+    | 'DOCS_RECEIVED'
+    | 'DELIVERED';
   label: string;
   team: Department;
+  /** When the step belongs in the flow. `release`: the invoice check before the BL is released. */
+  stage: 'any' | 'production' | 'release' | 'delivery';
   /** One of the steps that must all be done before the order can be completed. */
   delivery: boolean;
   done: boolean;
@@ -91,9 +107,35 @@ export type Payment = {
   verifiedAt: string | null;
   verifiedByName: string | null;
   amountReceived: string | null;
+  /** What the bank deducted from this payment, entered by Accounts. */
+  bankCharges: string | null;
   bankCreditDate: string | null;
   bankCreditReference: string | null;
 };
+
+/** Refund on an order: Sales asks → Accounts approves → Accounts confirms it was paid → Sales closes it. */
+export type Refund = {
+  id: number;
+  orderId: number;
+  amount: string;
+  currency: string;
+  reason: string;
+  status: 'REQUESTED' | 'APPROVED' | 'REJECTED' | 'REFUNDED' | 'CLOSED';
+  requestedByName: string;
+  requestedAt: string;
+  decidedByName: string | null;
+  decidedAt: string | null;
+  decisionRemarks: string | null;
+  refundedOn: string | null;
+  refundReference: string | null;
+  refundedByName: string | null;
+  refundedAt: string | null;
+  closedByName: string | null;
+  closedAt: string | null;
+};
+
+/** One shipment lot of an order that goes in parts. Each lot is an order of its own with the full flow. */
+export type ShipmentLot = { id: number; orderNo: string; shipmentNo: number; containers: number | null; booked: number; status: OrderStatus };
 
 export type OrderDetail = {
   order: {
@@ -123,6 +165,14 @@ export type OrderDetail = {
     /** Instructions for production, shown to QC and Packaging. */
     preProductionRemarks: string | null;
     packagingTypes: string[];
+    /** Containers of the whole order (every shipment). */
+    containersTotal: number | null;
+    /** Containers going in this shipment. */
+    shipmentContainers: number | null;
+    shipmentGroupId: number;
+    shipmentNo: number;
+    /** Freight forwarder's company name, entered by Documentation. */
+    forwarderName: string | null;
     reviewRating: number | null;
     reviewText: string | null;
     reviewedAt: string | null;
@@ -174,6 +224,10 @@ export type OrderDetail = {
   /** The team that must act next when it is not the owner of the status (worked out by the server); null = the status owner. */
   nextTeam: Department | null;
   credits: { id: number; amount: string; currency: string; status: 'PENDING' | 'VERIFIED' | 'REJECTED'; remarks: string | null; createdAt: string }[];
+  /** Refund requests, newest first. Empty for people who do not see prices. */
+  refunds: Refund[];
+  /** Every shipment of the order and how its containers are spread over them. */
+  shipment: { list: ShipmentLot[]; containersTotal: number | null; containersPlanned: number; containersShipped: number; containersLeft: number };
   cancellation: { reason: string; statusBefore: OrderStatus; cancelledAt: string; cancelledByName: string } | null;
   closureChecklist: { key: string; label: string; ok: boolean }[] | null;
   permissions: {
@@ -206,6 +260,14 @@ export type OrderDetail = {
     canClose: boolean;
     canCancel: boolean;
     canManageTracking: boolean;
+    /** Documentation: freight forwarder and the number of containers in this shipment. */
+    canEditBooking: boolean;
+    /** Sales: containers of the order are not in any shipment yet. */
+    canAddShipment: boolean;
+    canRequestRefund: boolean;
+    canDecideRefund: boolean;
+    canConfirmRefund: boolean;
+    canCloseRefund: boolean;
   };
 };
 
@@ -226,6 +288,10 @@ export type OrderInput = {
   remarks: string | null;
   preProductionRemarks: string | null;
   packagingTypes: string[];
+  containersTotal: number | null;
+  shipmentContainers: number | null;
+  /** Registering the next shipment of this order (its id). */
+  shipmentOf?: number | null;
   items: {
     productName: string;
     hsnCode: string | null;
@@ -246,7 +312,18 @@ export type AdvancePaymentInput = {
   remarks: string | null;
 };
 
-export type OrderListParams = { q?: string; status?: OrderStatus[]; mine?: boolean; customerId?: number; page?: number; pageSize?: number };
+export type OrderListParams = {
+  q?: string;
+  status?: OrderStatus[];
+  mine?: boolean;
+  customerId?: number;
+  /** Orders registered by this user (sales associate). */
+  createdBy?: number;
+  /** Orders of this manufacturing unit. */
+  unit?: string;
+  page?: number;
+  pageSize?: number;
+};
 
 export function useOrders(params: OrderListParams, opts: { enabled?: boolean } = {}) {
   const search = new URLSearchParams();
@@ -254,6 +331,8 @@ export function useOrders(params: OrderListParams, opts: { enabled?: boolean } =
   if (params.status?.length) search.set('status', params.status.join(','));
   if (params.mine) search.set('mine', '1');
   if (params.customerId) search.set('customerId', String(params.customerId));
+  if (params.createdBy) search.set('createdBy', String(params.createdBy));
+  if (params.unit) search.set('unit', params.unit);
   search.set('page', String(params.page ?? 1));
   search.set('pageSize', String(params.pageSize ?? 25));
   return useQuery({
@@ -261,6 +340,15 @@ export function useOrders(params: OrderListParams, opts: { enabled?: boolean } =
     enabled: opts.enabled ?? true,
     queryFn: () => api<{ orders: OrderListRow[]; total: number }>(`/orders?${search}`),
     placeholderData: keepPreviousData,
+  });
+}
+
+/** Choices for the All Orders filters: the people who register orders, and the manufacturing units. */
+export function useOrderFilters() {
+  return useQuery({
+    queryKey: ['orders', 'filters'],
+    queryFn: () => api<{ associates: { id: number; name: string }[]; units: string[] }>('/orders/filters'),
+    staleTime: 60 * 1000,
   });
 }
 
@@ -346,8 +434,8 @@ export function useProductSuggestions() {
 }
 
 /** Dropdown lists MD/Admin manages (Administration → Dropdown lists). Active options only. */
-export type OptionListKey = 'INCOTERM' | 'MANUFACTURING_UNIT' | 'PACKAGING_TYPE' | 'BL_TYPE' | 'SHIPMENT_DOCUMENT';
-const NO_OPTIONS: Record<OptionListKey, string[]> = { INCOTERM: [], MANUFACTURING_UNIT: [], PACKAGING_TYPE: [], BL_TYPE: [], SHIPMENT_DOCUMENT: [] };
+export type OptionListKey = 'INCOTERM' | 'MANUFACTURING_UNIT' | 'PACKAGING_TYPE' | 'BL_TYPE' | 'SHIPMENT_DOCUMENT' | 'QUANTITY_UNIT';
+const NO_OPTIONS: Record<OptionListKey, string[]> = { INCOTERM: [], MANUFACTURING_UNIT: [], PACKAGING_TYPE: [], BL_TYPE: [], SHIPMENT_DOCUMENT: [], QUANTITY_UNIT: [] };
 const useOptionsQuery = () =>
   useQuery({
     queryKey: ['options'],
@@ -358,8 +446,8 @@ export function useOptions() {
   return useOptionsQuery().data?.lists ?? NO_OPTIONS;
 }
 /**
- * Incoterms that include sea freight (CIF, DAP, DDP): the shipping charge is required on the order.
- * It is not included in FOB, where the shipping charge is optional. MD/Admin sets this per incoterm.
+ * Incoterms that include sea freight (CIF, DAP, DDP): the order form offers a shipping charge, which is optional.
+ * FOB does not include it, so there is no shipping charge field. MD/Admin sets this per incoterm.
  */
 export function useShippingIncoterms(): string[] {
   return useOptionsQuery().data?.shippingIncoterms ?? [];
@@ -391,6 +479,39 @@ export function useSaveAmounts(orderId: number) {
     mutationFn: (body: { advanceAmount: number; balanceAmount: number; shippingCharge: number; remarks: string | null }) =>
       api<OrderDetail>(`/orders/${orderId}/amounts`, { method: 'PATCH', body: JSON.stringify(body) }),
     onSuccess: () => invalidate(orderId),
+  });
+}
+
+/** Refund steps. Each returns the fresh order. */
+export function useRefundAction(orderId: number) {
+  const invalidate = useInvalidateOrders();
+  const qc = useQueryClient();
+  type Action =
+    | { action: 'request'; amount: number; reason: string }
+    | { action: 'decide'; id: number; decision: 'APPROVED' | 'REJECTED'; remarks: string | null }
+    | { action: 'refunded'; id: number; refundedOn: string | null; reference: string | null }
+    | { action: 'close'; id: number };
+  return useMutation({
+    mutationFn: (a: Action) => {
+      const { action, ...body } = a;
+      const path = a.action === 'request' ? `/orders/${orderId}/refunds` : `/refunds/${a.id}/${a.action}`;
+      return api<OrderDetail>(path, { method: 'POST', body: JSON.stringify(body) });
+    },
+    onSuccess: () => {
+      invalidate(orderId);
+      for (const key of ['refunds', 'accounts', 'admin', 'reports']) qc.invalidateQueries({ queryKey: [key] });
+    },
+  });
+}
+
+export type RefundRow = Refund & { orderNo: string; customerName: string };
+/** Refunds of the orders this user may see; the ones that need someone come first. */
+export function useRefunds(enabled = true) {
+  return useQuery({
+    queryKey: ['refunds'],
+    enabled,
+    queryFn: async () => (await api<{ refunds: RefundRow[] }>('/refunds')).refunds,
+    refetchInterval: 60_000,
   });
 }
 

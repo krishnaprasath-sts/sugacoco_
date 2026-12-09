@@ -51,6 +51,7 @@ import {
   TrackingLinkCard,
 } from './StageCards';
 import { DeliveryStepsCard, DocumentChecklistCard, EditAmountsButton, LabReportsCard, ReviewCard } from './FlowCards';
+import { InvoiceCheckCard, RefundCard, ShipmentsCard } from './ShipmentCards';
 
 function Info({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -63,8 +64,11 @@ function Info({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
-/** Every container has gated in: Documentation's part is done until the balance is in. */
-const allGated = (d: OrderDetail) => d.containers.length > 0 && d.containers.every((c) => c.gateInDate);
+/** Every container of the shipment is entered and has gated in: Documentation's part is done until the balance is in. */
+const allGated = (d: OrderDetail) =>
+  d.containers.length > 0 && d.containers.every((c) => c.gateInDate) && (d.order.shipmentContainers == null || d.containers.length >= d.order.shipmentContainers);
+/** Containers of this shipment that are not entered yet (one slot per container). */
+const emptySlots = (d: OrderDetail) => (d.order.shipmentContainers == null ? 0 : Math.max(0, d.order.shipmentContainers - d.containers.length));
 /** Waiting on Sales for the balance (or on Accounts when no balance is due) although Documentation owns the stage. */
 const balanceHandoff = (d: OrderDetail) => d.order.status === 'DOCUMENTATION_IN_PROGRESS' && allGated(d);
 /** After the BL is released: the delivery steps still open, in the order they are usually done. */
@@ -90,7 +94,11 @@ function handoffNote(d: OrderDetail): string | null {
     return 'Nothing is payable any more. Accounts confirms it so the order can move on.';
   }
   if (d.order.status === 'DOCUMENTATION_IN_PROGRESS') return 'Documentation is loading the containers and recording gate-in.';
-  if (d.order.status === 'AWAITING_DOCUMENT_RELEASE') return 'The balance is approved. Documentation releases the Bill of Lading.';
+  if (d.order.status === 'AWAITING_DOCUMENT_RELEASE') {
+    return d.nextTeam === 'SALES'
+      ? 'Documentation has checked the invoice. The sales associate confirms it, then the Bill of Lading is released.'
+      : 'The balance is approved. Documentation checks the invoice and, once Sales confirms it, releases the Bill of Lading.';
+  }
   if (d.order.status === 'AWAITING_DELIVERY') {
     const open = openDeliverySteps(d).map((c) => c.label.toLowerCase());
     return `The order stays open until delivery. Still to do: ${open.join('; ')}.`;
@@ -120,12 +128,14 @@ function nextStep(d: OrderDetail): string | null {
     case 'PACKAGING_ISSUE':
       return 'Update packaging progress. Mark it Completed with the packed quantity when done.';
     case 'READY_FOR_DOCUMENTATION':
+      if (d.containers.length && emptySlots(d)) return `Packaging is done. ${emptySlots(d)} of this shipment's ${d.order.shipmentContainers} containers are not entered yet. Add them, then the loading and gate-in dates.`;
       return d.containers.length
         ? 'Packaging is done. Add the loading date, then the gate-in date, for each container.'
         : 'Add the container booking. Then add the loading date and the gate-in date.';
     case 'DOCUMENTATION_IN_PROGRESS':
       if (p.canRecordBalance) return 'All containers have gated in. Record the balance payment.';
       if (p.confirmNoPaymentType === 'BALANCE') return 'All containers have gated in and no balance is payable. Confirm it so the BL can be released.';
+      if (emptySlots(d)) return `${emptySlots(d)} of this shipment's ${d.order.shipmentContainers} containers are not entered yet. Add them with their loading and gate-in dates, or lower “Containers in this shipment” if fewer are going.`;
       return 'Add the loading date and the gate-in date for every container (edit a container to add them). Sales records the balance once all have gated in.';
     case 'AWAITING_BALANCE_VERIFICATION':
       return 'Check the balance payment in the bank, then approve or reject it.';
@@ -135,6 +145,16 @@ function nextStep(d: OrderDetail): string | null {
     case 'AWAITING_DOCUMENT_RELEASE': {
       const gated = allGated(d);
       const released = d.billReleases.some((b) => b.releaseStatus === 'RELEASED');
+      // Invoice check first: Documentation checks it, the sales associate confirms it.
+      const checked = d.checks.find((c) => c.key === 'INVOICE_CHECKED');
+      const confirmed = d.checks.find((c) => c.key === 'INVOICE_CONFIRMED');
+      if (checked && !checked.done) return 'Check the invoice and mark it under “Invoice check”. The Bill of Lading can be released after the sales associate confirms it.';
+      if (confirmed && !confirmed.done) {
+        return confirmed.canToggle
+          ? 'Documentation has checked the invoice. Confirm it under “Invoice check” so the Bill of Lading can be released.'
+          : 'The invoice is checked. Waiting for the sales associate to confirm it.';
+      }
+      if (gated && released && !d.order.forwarderName) return 'The Bill of Lading is released. Enter the freight forwarder under Container booking, then move the order on.';
       if (gated && released) return 'The Bill of Lading is released. Move the order on to courier and delivery.';
       if (gated) return 'The balance is approved. Record the Bill of Lading release (with the BL type).';
       return 'Add the gate-in date for each container, then record the Bill of Lading release.';
@@ -204,7 +224,13 @@ export default function OrderDetailPage() {
   const back = cameFromApp ? { to: roleBack.to, label: 'Back', onClick: () => navigate(-1) } : roleBack;
   const atRelease = permissions.canRelease && order.status === 'AWAITING_DOCUMENT_RELEASE';
   const deliveryTurn = order.status === 'AWAITING_DELIVERY' && permissions.yourTurn;
+  // Invoice check waiting for this user; a refund this user has to approve, pay or close.
+  const invoiceTurn = data.checks.some((c) => c.stage === 'release' && !c.done && c.canToggle && !c.waitingFor);
+  const refundTurn = permissions.canDecideRefund || permissions.canConfirmRefund || permissions.canCloseRefund;
+  const shipments = data.shipment.list;
   const actionCardFirst =
+    invoiceTurn ||
+    refundTurn ||
     !!permissions.verifyPaymentId ||
     !!permissions.confirmNoPaymentType ||
     permissions.canUpdateQc ||
@@ -228,7 +254,7 @@ export default function OrderDetailPage() {
             <StatusChip status={order.status} size="medium" />
           </Stack>
         }
-        subtitle={`PI no: ${order.piNumber} · ${customer.companyName}`}
+        subtitle={`PI no: ${order.piNumber} · ${customer.companyName}${shipments.length > 1 ? ` · Shipment ${order.shipmentNo} of ${shipments.length}` : ''}`}
         actions={
           (
             <>
@@ -356,6 +382,7 @@ export default function OrderDetailPage() {
               </CardContent>
             </Card>
           )}
+          <ShipmentsCard detail={data} />
           <ContainersCard detail={data} />
           <DocumentChecklistCard detail={data} />
           {!atRelease && <BillReleaseCard detail={data} />}
@@ -373,6 +400,8 @@ export default function OrderDetailPage() {
             {permissions.confirmNoPaymentType && <ConfirmNoPaymentCard detail={data} />}
             {permissions.canUpdateQc && <QcUpdateCard key={data.qcUpdates[0]?.id ?? 0} detail={data} />}
             {permissions.canUpdatePackaging && <PackagingUpdateCard key={data.packagingUpdates[0]?.id ?? 0} detail={data} />}
+            {refundTurn && <RefundCard detail={data} />}
+            <InvoiceCheckCard detail={data} />
             {atRelease && <BillReleaseCard detail={data} />}
             <DeliveryStepsCard detail={data} />
             <ClosureCard detail={data} />
@@ -393,6 +422,17 @@ export default function OrderDetailPage() {
                   {order.packagingTypes.length > 0 && <Info label="Packaging type" value={order.packagingTypes.join(', ')} />}
                   {order.incoterm && <Info label="Incoterm" value={order.incoterm} />}
                   {order.manufacturingUnit && <Info label="Manufacturing unit" value={order.manufacturingUnit} />}
+                  {order.containersTotal != null && (
+                    <Info
+                      label="Containers"
+                      value={
+                        order.shipmentContainers != null && order.shipmentContainers !== order.containersTotal
+                          ? `${order.shipmentContainers} in this shipment · ${order.containersTotal} on the order`
+                          : order.containersTotal
+                      }
+                    />
+                  )}
+                  {order.forwarderName && <Info label="Freight forwarder" value={order.forwarderName} />}
                   {(order.destinationPort || order.destinationCountry) && (
                     <Info label="Destination" value={[order.destinationPort, order.destinationCountry].filter(Boolean).join(', ')} />
                   )}
@@ -410,6 +450,7 @@ export default function OrderDetailPage() {
             </Card>
 
             {permissions.canViewPricing && <PaymentCard detail={data} onRecord={setRecording} />}
+            {permissions.canViewPricing && !refundTurn && <RefundCard detail={data} />}
             <LabReportsCard detail={data} />
 
             <Card>
@@ -555,7 +596,10 @@ function ProductsCard({ items, currency, showPricing, total, shipping }: { items
 
 function PaymentCard({ detail, onRecord }: { detail: OrderDetail; onRecord: (type: 'ADVANCE' | 'BALANCE') => void }) {
   const { order, payments, permissions } = detail;
-  const m = (v?: string | null) => formatMoney(v, order.currency);
+  const m = (v?: string | number | null) => formatMoney(v, order.currency);
+  // What the banks deducted from the approved payments, entered by Accounts.
+  const bankCharges = payments.filter((p) => p.status === 'APPROVED').reduce((n, p) => n + Number(p.bankCharges ?? 0), 0);
+  const refunded = detail.refunds.filter((r) => r.status === 'REFUNDED' || r.status === 'CLOSED').reduce((n, r) => n + Number(r.amount), 0);
   return (
     <Card>
       <CardContent>
@@ -572,6 +616,8 @@ function PaymentCard({ detail, onRecord }: { detail: OrderDetail; onRecord: (typ
           {Number(order.creditAppliedAmount ?? 0) > 0 && <Info label="Customer credit used" value={m(order.creditAppliedAmount)} />}
           <Info label="Balance payable" value={m(order.balanceAmount)} />
           <Info label="Received so far" value={m(order.receivedAmount)} />
+          {bankCharges > 0 && <Info label="Bank charges" value={m(bankCharges)} />}
+          {refunded > 0 && <Info label="Refunded" value={m(refunded)} />}
         </Stack>
         <EditAmountsButton detail={detail} />
         {detail.credits.filter((c) => c.status === 'PENDING').map((c) => (
@@ -615,6 +661,7 @@ function PaymentCard({ detail, onRecord }: { detail: OrderDetail; onRecord: (typ
                 <Alert severity={p.status === 'REJECTED' ? 'error' : 'success'} sx={{ mt: 1 }}>
                   {p.status === 'REJECTED' ? 'Rejected' : 'Verified'} by {p.verifiedByName}, {formatDateTime(p.verifiedAt)}
                   {p.amountReceived && ` · Bank credit ${formatMoney(p.amountReceived, p.currency)}`}
+                  {p.bankCharges != null && ` · Bank charges ${formatMoney(p.bankCharges, p.currency)}`}
                   {p.bankCreditDate && ` on ${formatDate(p.bankCreditDate)}`}
                   {p.bankCreditReference && ` · Ref ${p.bankCreditReference}`}
                   {p.verificationRemarks && (

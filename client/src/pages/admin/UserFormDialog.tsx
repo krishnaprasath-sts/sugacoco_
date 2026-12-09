@@ -14,6 +14,7 @@ import {
   TextField,
 } from '@mui/material';
 import { useRoles } from './rolesApi';
+import { useOptions, withSaved } from '../../api/orders';
 import { fieldErrors, formError } from '../../lib/formErrors';
 import PasswordField from '../../components/PasswordField';
 import { useCreateUser, useUpdateUser, type ManagedUser } from './usersApi';
@@ -33,6 +34,8 @@ export default function UserFormDialog({ user, isSelf, onClose, onSaved }: Props
   const [role, setRole] = useState<string>(user?.role ?? '');
   const [password, setPassword] = useState('');
   const [canViewPricing, setCanViewPricing] = useState(user?.canViewPricing ?? false);
+  const [unit, setUnit] = useState(user?.manufacturingUnit ?? '');
+  const unitOptions = withSaved(useOptions().MANUFACTURING_UNIT, user?.manufacturingUnit);
 
   const { data: roleData, isPending: rolesLoading } = useRoles();
   const roles = roleData?.roles ?? [];
@@ -47,7 +50,7 @@ export default function UserFormDialog({ user, isSelf, onClose, onSaved }: Props
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    const body = { name, email, role, canViewPricing: isRestricted && canViewPricing };
+    const body = { name, email, role, canViewPricing: isRestricted && canViewPricing, manufacturingUnit: unit || null };
     if (isEdit) {
       update.mutate({ id: user.id, ...body }, { onSuccess: () => onSaved(`${name} updated`) });
     } else {
@@ -104,6 +107,22 @@ export default function UserFormDialog({ user, isSelf, onClose, onSaved }: Props
               <MenuItem key={r.code} value={r.code} sx={{ display: 'block', whiteSpace: 'normal' }}>
                 <Box sx={{ fontWeight: 500 }}>{r.name}</Box>
                 {r.description && <Box sx={{ fontSize: 12, color: 'text.secondary' }}>{r.description}</Box>}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            label="Manufacturing unit"
+            value={unit}
+            onChange={(e) => setUnit(e.target.value)}
+            error={!!errors.manufacturingUnit}
+            helperText={errors.manufacturingUnit ?? 'With a unit chosen, this user sees only that unit’s orders (e.g. Thailand QC, Thailand Packaging). Leave “All units” for everyone else.'}
+            slotProps={{ select: { displayEmpty: true }, inputLabel: { shrink: true } }}
+          >
+            <MenuItem value="">All units</MenuItem>
+            {unitOptions.map((u) => (
+              <MenuItem key={u} value={u}>
+                {u}
               </MenuItem>
             ))}
           </TextField>

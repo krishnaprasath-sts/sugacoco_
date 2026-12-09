@@ -18,7 +18,8 @@ declare global {
  * so a deactivated user, changed role or changed role permissions take effect immediately.
  */
 export const requireAuth: RequestHandler = async (req, _res, next) => {
-  const user = await sessionUser(req);
+  // orderAccess (services/access.ts) may already have loaded the user for this request.
+  const user = req.user ?? (await sessionUser(req));
   if (!user) throw new HttpError(401, 'Please log in');
   req.user = user;
   next();

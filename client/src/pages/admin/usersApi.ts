@@ -12,6 +12,8 @@ export type ManagedUser = {
   canViewPricing: boolean;
   /** The role itself already allows pricing. */
   roleSeesPricing: boolean;
+  /** A unit user (e.g. Thailand QC) sees only that unit's orders. null = every unit. */
+  manufacturingUnit: string | null;
   isActive: boolean;
   lastLoginAt: string | null;
   createdAt: string;
@@ -22,6 +24,7 @@ export type UserInput = {
   email: string;
   role: string;
   canViewPricing: boolean;
+  manufacturingUnit: string | null;
   password?: string;
 };
 

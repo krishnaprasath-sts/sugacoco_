@@ -13,7 +13,9 @@ import { amount } from '../lib/validation.js';
 import { availableCredit } from '../services/credit.js';
 import { RECEIVED } from '../services/received.js';
 import { checkDone, CHECKS, DELIVERY_CHECKS } from '../services/checks.js';
-import { missingAtAdvance } from '../services/orders.js';
+import { allContainersGatedIn, missingAtAdvance } from '../services/orders.js';
+import { orderScope } from '../services/access.js';
+import { OPEN_REFUND } from '../services/refunds.js';
 
 export const accountsRouter = Router();
 accountsRouter.use(requireAuth);
@@ -30,10 +32,8 @@ export async function closureChecklist(orderId: number) {
      FROM payments WHERE order_id = ?`,
     [orderId],
   );
-  const [[c]] = await pool.query<RowDataPacket[]>(
-    `SELECT COUNT(*) AS total, SUM(gate_in_date IS NOT NULL) AS gated FROM container_bookings WHERE order_id = ?`,
-    [orderId],
-  );
+  const gatedIn = await allContainersGatedIn(pool, orderId);
+  const [[rf]] = await pool.query<RowDataPacket[]>('SELECT COUNT(*) AS n FROM order_refunds WHERE order_id = ? AND status IN (?)', [orderId, OPEN_REFUND]);
   const [[b]] = await pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM bill_releases WHERE order_id = ? AND release_status = 'RELEASED'`, [orderId]);
   const [[cr]] = await pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM customer_credits WHERE applied_order_id = ? AND status = 'PENDING'`, [orderId]);
   const [doneRows] = await pool.query<RowDataPacket[]>('SELECT check_key FROM order_checks WHERE order_id = ? AND done = 1', [orderId]);
@@ -43,23 +43,27 @@ export async function closureChecklist(orderId: number) {
     // was payable). These two lines do NOT depend on the amounts payable, which Accounts can change at any time:
     // raising an amount later shows as outstanding in reports, it must not leave the order impossible to complete.
     { key: 'advance', label: 'Advance payment settled', ok: !Number(p.advPending) },
-    { key: 'gateIn', label: 'All containers loaded and gated in', ok: c.total > 0 && Number(c.gated) === c.total },
+    { key: 'gateIn', label: 'All containers loaded and gated in', ok: gatedIn },
     { key: 'balance', label: 'Balance payment settled', ok: !Number(p.balPending) },
     { key: 'noPending', label: 'No payments waiting for verification', ok: !Number(p.pending) },
     { key: 'credit', label: 'No credit use waiting for verification', ok: !cr.n },
+    // A refund is closed by Sales after Accounts confirms it was paid (S3, A2).
+    { key: 'refund', label: 'No refund still open', ok: !rf.n },
     { key: 'released', label: 'Bill of Lading released', ok: b.n > 0 },
     // Courier, email, documents received and delivery: the order stays open until all of them are done.
     ...CHECKS.filter((k) => DELIVERY_CHECKS.includes(k.key)).map((k) => ({ key: k.key, label: k.label, ok: done.has(k.key) })),
   ];
 }
 
-accountsRouter.get('/final-queue', requirePermission('orders.close'), async (_req, res) => {
+accountsRouter.get('/final-queue', requirePermission('orders.close'), async (req, res) => {
+  const scope = orderScope(req.user!);
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT o.id, o.order_no AS orderNo, o.pi_number AS piNumber, o.currency, o.total_value AS totalValue,
             o.status, o.status_changed_at AS statusChangedAt, c.company_name AS customerName,
             ${RECEIVED} AS received
      FROM orders o JOIN customers c ON c.id = o.customer_id
-     WHERE o.status = 'AWAITING_FINAL_VERIFICATION' ORDER BY o.status_changed_at DESC, o.id DESC`,
+     WHERE o.status = 'AWAITING_FINAL_VERIFICATION' AND ${scope.sql} ORDER BY o.status_changed_at DESC, o.id DESC`,
+    scope.params,
   );
   // Documents couriered by Documentation, waiting for Accounts to confirm the courier.
   const [courier] = await pool.query<RowDataPacket[]>(
@@ -67,8 +71,9 @@ accountsRouter.get('/final-queue', requirePermission('orders.close'), async (_re
             o.status, o.status_changed_at AS statusChangedAt, c.company_name AS customerName,
             ${RECEIVED} AS received
      FROM orders o JOIN customers c ON c.id = o.customer_id
-     WHERE o.status = 'AWAITING_DELIVERY' AND ${checkDone('DOCS_COURIERED')} AND NOT ${checkDone('COURIER_CONFIRMED')}
+     WHERE o.status = 'AWAITING_DELIVERY' AND ${checkDone('DOCS_COURIERED')} AND NOT ${checkDone('COURIER_CONFIRMED')} AND ${scope.sql}
      ORDER BY o.status_changed_at DESC, o.id DESC`,
+    scope.params,
   );
   res.json({ orders: rows, courier });
 });
@@ -267,11 +272,7 @@ accountsRouter.post('/orders/:id/confirm-no-payment', requirePermission('payment
       if (!['DOCUMENTATION_IN_PROGRESS', 'BALANCE_REJECTED'].includes(status) || Number(o.balance_amount) !== 0) {
         throw new HttpError(409, 'Only an order with no balance due can skip balance verification');
       }
-      const [[c]] = await conn.query<RowDataPacket[]>(
-        'SELECT COUNT(*) AS total, SUM(gate_in_date IS NOT NULL) AS gated FROM container_bookings WHERE order_id = ?',
-        [id],
-      );
-      if (!c.total || Number(c.gated) < c.total) throw new HttpError(409, 'All containers must be gated in first');
+      if (!(await allContainersGatedIn(conn, id))) throw new HttpError(409, 'All containers must be gated in first');
       await changeStatus(conn, req, id, 'AWAITING_DOCUMENT_RELEASE', 'No balance due. Confirmed by Accounts');
     }
     await audit(req, { action: 'NO_PAYMENT_CONFIRMED', entityType: 'order', entityId: id, orderId: id, changes: { type } }, conn);

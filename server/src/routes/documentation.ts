@@ -16,7 +16,7 @@ import { audit, diff } from '../services/audit.js';
 import { assertEditable, changeStatus, lockOrder } from '../services/workflow.js';
 import { notifyBalanceDue } from '../services/notify.js';
 import { checkDone } from '../services/checks.js';
-import { BOOKING_STAGES, DOCS_EDITABLE, GATE_IN_STAGES, RELEASE_STAGES } from '../services/orders.js';
+import { allContainersGatedIn, BOOKING_STAGES, DOCS_EDITABLE, GATE_IN_STAGES, RELEASE_STAGES } from '../services/orders.js';
 import { NEWEST_FIRST, ordersInStatuses } from '../services/queue.js';
 import type { OrderStatus } from '../workflow/statuses.js';
 import { optionalDate } from '../lib/validation.js';
@@ -82,15 +82,6 @@ function checkContainer(body: ContainerInput, status: OrderStatus) {
 /** Once the balance is recorded these can be corrected but not blanked: the balance and the BL rest on them. */
 const LOCKED_ONCE_SET: (keyof ContainerInput)[] = ['containerNo', 'loadingDate', 'gateInDate'];
 
-/** True when the order has containers and every one of them has a gate-in date. */
-async function allContainersGatedIn(conn: PoolConnection, orderId: number) {
-  const [[r]] = await conn.query<RowDataPacket[]>(
-    'SELECT COUNT(*) AS n, SUM(gate_in_date IS NOT NULL) AS gated FROM container_bookings WHERE order_id = ?',
-    [orderId],
-  );
-  return Number(r.n) > 0 && Number(r.n) === Number(r.gated);
-}
-
 /**
  * The order a container / release / checklist line belongs to, read OUTSIDE the transaction.
  * Inside it the order is locked first and the row read afterwards: a plain read before the lock would fix the
@@ -130,6 +121,14 @@ documentationRouter.post('/orders/:id/containers', async (req, res) => {
       throw new HttpError(409, 'Containers can be added only before the balance payment is recorded');
     }
     checkContainer(body, status);
+    // One slot per container of this shipment (D3): no more than the shipment's number of containers.
+    const [[slots]] = await conn.query<RowDataPacket[]>(
+      'SELECT o.shipment_containers AS planned, (SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = o.id) AS booked FROM orders o WHERE o.id = ?',
+      [orderId],
+    );
+    if (slots.planned != null && Number(slots.booked) >= Number(slots.planned)) {
+      throw new HttpError(409, `This shipment has ${slots.planned} container${Number(slots.planned) === 1 ? '' : 's'} and all are entered. Change "Containers in this shipment" first if more are going.`);
+    }
     const gatedBefore = await allContainersGatedIn(conn, orderId);
     const keys = Object.keys(COLS) as (keyof ContainerInput)[];
     const [r] = await conn.query<ResultSetHeader>(
@@ -193,6 +192,63 @@ documentationRouter.delete('/containers/:cid', async (req, res) => {
     if (status === 'DOCUMENTATION_IN_PROGRESS' && !gatedBefore && (await allContainersGatedIn(conn, c.order_id))) {
       await notifyBalanceDue(conn, req.user!.id, c.order_id);
     }
+  });
+  res.json({ ok: true });
+});
+
+// ───────────── Booking details of the shipment: freight forwarder, number of containers ─────────────
+
+/**
+ * Documentation enters the freight forwarder (D4) and can correct how many containers go in this shipment (D3).
+ * Fewer containers than planned leaves the rest of the order for a later shipment, which Sales registers.
+ */
+documentationRouter.patch('/orders/:id/booking', async (req, res) => {
+  const orderId = parse(idParam, req.params.id);
+  const body = parse(
+    z.object({
+      forwarderName: text(150),
+      shipmentContainers: z.coerce.number({ error: 'Enter the number of containers' }).int('Enter a whole number').min(1, 'At least 1').max(999, 'Too many').optional().nullable(),
+    }),
+    req.body,
+  );
+  await withTransaction(async (conn) => {
+    const [[peek]] = await conn.query<RowDataPacket[]>('SELECT COALESCE(shipment_group_id, id) AS groupId FROM orders WHERE id = ?', [orderId]);
+    if (!peek) throw new HttpError(404, 'Order not found');
+    // Every shipment of the order is locked: the container counts are checked across them.
+    const [group] = await conn.query<RowDataPacket[]>(
+      'SELECT id, shipment_containers AS containers, containers_total AS total, status FROM orders WHERE COALESCE(shipment_group_id, id) = ? ORDER BY shipment_no FOR UPDATE',
+      [peek.groupId],
+    );
+    const status = await lockEditable(conn, orderId);
+    const [[before]] = await conn.query<RowDataPacket[]>(
+      `SELECT forwarder_name AS forwarderName, shipment_containers AS shipmentContainers, containers_total AS total,
+              (SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = orders.id) AS booked
+       FROM orders WHERE id = ?`,
+      [orderId],
+    );
+    const after = { forwarderName: body.forwarderName, shipmentContainers: body.shipmentContainers ?? before.shipmentContainers };
+    const fields: Record<string, string> = {};
+    if (after.shipmentContainers != null && Number(after.shipmentContainers) !== Number(before.shipmentContainers ?? 0)) {
+      const others = group.filter((s) => s.id !== orderId && s.status !== 'CANCELLED').reduce((n, s) => n + Number(s.containers ?? 0), 0);
+      const total = before.total == null ? null : Number(before.total);
+      if (!BOOKING_STAGES.includes(status)) fields.shipmentContainers = 'This can be changed only before the balance payment is recorded';
+      else if (Number(after.shipmentContainers) < Number(before.booked)) fields.shipmentContainers = `${before.booked} containers are already entered below. Remove one first.`;
+      else if (total != null && others + Number(after.shipmentContainers) > total) fields.shipmentContainers = `Only ${Math.max(0, total - others)} of the order's ${total} containers are open for this shipment`;
+    }
+    if (before.forwarderName && !after.forwarderName && !BOOKING_STAGES.includes(status)) fields.forwarderName = 'This can be corrected but not removed now';
+    if (Object.keys(fields).length) throw new HttpError(400, 'Please check the highlighted fields', { fields });
+    const changes = diff(before, after);
+    if (!Object.keys(changes).length) return;
+    const gatedBefore = await allContainersGatedIn(conn, orderId);
+    await conn.query('UPDATE orders SET forwarder_name = ?, shipment_containers = ?, updated_by = ? WHERE id = ?', [
+      after.forwarderName, after.shipmentContainers, req.user!.id, orderId,
+    ]);
+    // An older order without a container count: the first number entered here becomes the order's total.
+    if (before.total == null && after.shipmentContainers != null && group.length === 1) {
+      await conn.query('UPDATE orders SET containers_total = ? WHERE id = ?', [after.shipmentContainers, orderId]);
+    }
+    await audit(req, { action: 'BOOKING_DETAILS_UPDATED', entityType: 'order', entityId: orderId, orderId, changes }, conn);
+    await afterContainerChange(conn, req, orderId, status, gatedBefore);
   });
   res.json({ ok: true });
 });
@@ -274,6 +330,20 @@ async function lockForRelease(conn: PoolConnection, orderId: number) {
   return status;
 }
 
+/** The BL can be marked Released only after Sales has confirmed the invoice Documentation checked (S5, D6). */
+async function assertInvoiceConfirmed(conn: PoolConnection, orderId: number, status: OrderStatus) {
+  if (status !== 'AWAITING_DOCUMENT_RELEASE') return; // already released earlier: this is a correction
+  const [[k]] = await conn.query<RowDataPacket[]>(
+    `SELECT SUM(check_key = 'INVOICE_CHECKED' AND done = 1) AS checked, SUM(check_key = 'INVOICE_CONFIRMED' AND done = 1) AS confirmed
+     FROM order_checks WHERE order_id = ?`,
+    [orderId],
+  );
+  if (Number(k.confirmed) > 0) return;
+  throw new HttpError(409, Number(k.checked) > 0
+    ? 'The sales associate has not confirmed the invoice yet. The BL can be released after that.'
+    : 'Check the invoice first (Invoice check). The BL can be released after the sales associate confirms it.');
+}
+
 async function assertDocument(conn: PoolConnection, orderId: number, documentId?: number | null) {
   if (!documentId) return;
   const [[d]] = await conn.query<RowDataPacket[]>('SELECT id FROM order_documents WHERE id = ? AND order_id = ? AND deleted_at IS NULL', [documentId, orderId]);
@@ -286,7 +356,8 @@ documentationRouter.post('/orders/:id/bill-releases', async (req, res) => {
   checkRelease(body);
   if (body.blType) body.blType = (await resolveOptions('BL_TYPE', [body.blType], 'blType'))[0];
   await withTransaction(async (conn) => {
-    await lockForRelease(conn, orderId);
+    const status = await lockForRelease(conn, orderId);
+    if (body.releaseStatus === 'RELEASED') await assertInvoiceConfirmed(conn, orderId, status);
     await assertDocument(conn, orderId, body.documentId);
     const [r] = await conn.query<ResultSetHeader>(
       `INSERT INTO bill_releases (order_id, document_type, bl_type, document_reference, document_id, release_status, release_date, remarks, recorded_by)
@@ -311,6 +382,7 @@ documentationRouter.patch('/bill-releases/:bid', async (req, res) => {
       [bid, orderId],
     );
     if (!b) throw new HttpError(404, 'Release record not found');
+    if (body.releaseStatus === 'RELEASED' && b.releaseStatus !== 'RELEASED') await assertInvoiceConfirmed(conn, orderId, status);
     if (body.blType) body.blType = (await resolveOptions('BL_TYPE', [body.blType], 'blType', b.blType ? [b.blType] : []))[0];
     await assertDocument(conn, b.orderId, body.documentId);
     await conn.query(
@@ -342,6 +414,7 @@ documentationRouter.post('/orders/:id/complete', async (req, res) => {
       'SELECT container_no, loading_date, gate_in_date FROM container_bookings WHERE order_id = ?',
       [orderId],
     );
+    const [[booking]] = await conn.query<RowDataPacket[]>('SELECT forwarder_name AS forwarderName FROM orders WHERE id = ?', [orderId]);
     const [[released]] = await conn.query<RowDataPacket[]>(
       `SELECT COUNT(*) AS n FROM bill_releases WHERE order_id = ? AND release_status = 'RELEASED'`,
       [orderId],
@@ -352,20 +425,24 @@ documentationRouter.post('/orders/:id/complete', async (req, res) => {
       problems.push('every container needs a container no., loading date and gate-in date');
     }
     if (!released.n) problems.push('record the released Bill of Lading');
+    if (!booking.forwarderName) problems.push('enter the freight forwarder under Container booking');
+    await assertInvoiceConfirmed(conn, orderId, status);
     if (problems.length) throw new HttpError(409, `Before moving on: ${problems.join('; ')}.`);
     await changeStatus(conn, req, orderId, 'AWAITING_DELIVERY', remarks ?? 'Bill of Lading released. Waiting for documents courier and delivery');
   });
   res.json({ ok: true });
 });
 
-documentationRouter.get('/queue', async (_req, res) => {
+documentationRouter.get('/queue', async (req, res) => {
   const extra = `(SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = o.id) AS containerCount,
                  (SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = o.id AND cb.loading_date IS NOT NULL) AS loadedCount,
                  (SELECT COUNT(*) FROM container_bookings cb WHERE cb.order_id = o.id AND cb.gate_in_date IS NOT NULL) AS gatedCount,
                  (SELECT COUNT(*) FROM bill_releases br WHERE br.order_id = o.id AND br.release_status = 'RELEASED') AS releasedCount,
-                 ${checkDone('DOCS_COURIERED')} AS couriered, ${checkDone('DOCS_EMAILED')} AS emailed`;
+                 ${checkDone('DOCS_COURIERED')} AS couriered, ${checkDone('DOCS_EMAILED')} AS emailed,
+                 ${checkDone('INVOICE_CHECKED')} AS invoiceChecked, ${checkDone('INVOICE_CONFIRMED')} AS invoiceConfirmed,
+                 o.shipment_containers AS shipmentContainers`;
   // "Awaiting Completion" is with Accounts, so it is not in Documentation's queue.
-  const rows = await ordersInStatuses(DOCS_EDITABLE.filter((s) => s !== 'AWAITING_FINAL_VERIFICATION'), NEWEST_FIRST, extra);
+  const rows = await ordersInStatuses(DOCS_EDITABLE.filter((s) => s !== 'AWAITING_FINAL_VERIFICATION'), NEWEST_FIRST, extra, req.user!);
   res.json({
     orders: rows.map((r) => ({
       ...r,
@@ -373,6 +450,9 @@ documentationRouter.get('/queue', async (_req, res) => {
       loadedCount: Number(r.loadedCount),
       gatedCount: Number(r.gatedCount),
       releasedCount: Number(r.releasedCount),
+      invoiceChecked: Number(r.invoiceChecked) === 1,
+      invoiceConfirmed: Number(r.invoiceConfirmed) === 1,
+      shipmentContainers: r.shipmentContainers == null ? null : Number(r.shipmentContainers),
       couriered: Number(r.couriered) === 1,
       emailed: Number(r.emailed) === 1,
     })),

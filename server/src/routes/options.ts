@@ -14,11 +14,12 @@ import { parse } from '../middleware/validate.js';
 import { audit, diff } from '../services/audit.js';
 
 export const OPTION_LISTS = [
-  { key: 'INCOTERM', title: 'Incoterms', hint: 'Order form: Incoterm. Mark the ones where sea freight is included: the shipping charge is then required on the order.' },
+  { key: 'INCOTERM', title: 'Incoterms', hint: 'Order form: Incoterm. Mark the ones where sea freight is included: the order form then shows the shipping charge field (optional).' },
   { key: 'MANUFACTURING_UNIT', title: 'Manufacturing units', hint: 'Customer and order form: the unit that produces the order.' },
   { key: 'PACKAGING_TYPE', title: 'Packaging types', hint: 'Tick boxes on the order form. The Packaging team sees what Sales chose.' },
   { key: 'BL_TYPE', title: 'BL types', hint: 'Documentation: BL type when the Bill of Lading is released.' },
   { key: 'SHIPMENT_DOCUMENT', title: 'Pre-shipment documents', hint: 'The checklist every new order starts with. Documentation can change it per order.' },
+  { key: 'QUANTITY_UNIT', title: 'Quantity units', hint: 'Order form: unit of each product line. Packaging: unit of the quantity packed.' },
 ] as const;
 export type OptionListKey = (typeof OPTION_LISTS)[number]['key'];
 const KEYS = OPTION_LISTS.map((l) => l.key) as [OptionListKey, ...OptionListKey[]];
@@ -51,7 +52,8 @@ export async function resolveOptions(key: OptionListKey, values: string[], field
 }
 
 /**
- * Is sea freight included in this incoterm (CIF, DAP, DDP …)? Then the order must carry a shipping charge.
+ * Is sea freight included in this incoterm (CIF, DAP, DDP …)? Then the order can carry a shipping charge
+ * (optional, client answer of 2026-12-08); for the others (FOB) there is no shipping charge at all.
  * The answer is saved on the order (orders.freight_included). `saved` is what the order has now: when its
  * incoterm is no longer in the list under that name (renamed or deleted), the saved answer is kept.
  */
@@ -69,20 +71,12 @@ export async function freightIncluded(
   return !!saved && saved.incoterm === incoterm && saved.freightIncluded;
 }
 
-/** Throws a field error when sea freight is included and no shipping charge is entered. */
-export function assertShippingCharge(included: boolean, incoterm: string | null | undefined, shippingCharge: number | null | undefined) {
-  if (!included || Number(shippingCharge ?? 0) > 0) return;
-  throw new HttpError(400, 'Please check the highlighted fields', {
-    fields: { shippingCharge: `Enter the shipping charge: sea freight is included in ${incoterm}` },
-  });
-}
-
 export const optionsRouter = Router();
 optionsRouter.use(requireAuth);
 
 const idSchema = z.coerce.number().int().positive();
 const label = z.string({ error: 'Enter the name' }).trim().min(1, 'Enter the name').max(100).transform((v) => v.replace(/\s+/g, ' '));
-/** `needsShipping` is only for incoterms: sea freight included, so the shipping charge is required. */
+/** `needsShipping` is only for incoterms: sea freight included, so the order form offers the shipping charge. */
 const createSchema = z.object({ listKey: z.enum(KEYS, { error: 'Choose a list' }), label, needsShipping: z.boolean().optional() });
 const updateSchema = z.object({ label, isActive: z.boolean(), needsShipping: z.boolean(), sortOrder: z.coerce.number().int().min(0).max(9999) }).partial();
 

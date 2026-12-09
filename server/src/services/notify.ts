@@ -17,6 +17,16 @@ const TELL_SALES: OrderStatus[] = [
 ];
 
 /**
+ * Who in a team hears about an order (AD3, AD4): a unit user only about orders of their unit, and a sales
+ * associate (someone who sees only their own orders) only about the orders they registered.
+ * Params: the order's unit, the order's creator. Same rule as orderScope() in services/access.ts.
+ */
+const TEAM_SEES_ORDER = `(u.manufacturing_unit IS NULL OR u.manufacturing_unit = ?)
+  AND (u.id = ? OR EXISTS (SELECT 1 FROM role_permissions sp WHERE sp.role_id = u.role_id AND sp.permission IN (
+        'orders.view_all', 'overview.view', 'reports.view', 'audit.view', 'payments.verify', 'orders.close', 'credits.manage',
+        'qc.work', 'packaging.work', 'documentation.work')))`;
+
+/**
  * A message about an order that is not a status change (QC / packaging update, a step ticked).
  * Goes to everyone whose role has one of `permissions`, and to the Sales person who created the order
  * when `creator` is set. Never to the person who did it. Keep `message` free of amounts.
@@ -28,7 +38,7 @@ export async function notifyTeam(
   opts: { title: string; message?: string | null; permissions: Permission[]; creator?: boolean },
 ) {
   const [[order]] = await conn.query<RowDataPacket[]>(
-    `SELECT o.order_no AS orderNo, o.created_by AS createdBy, c.company_name AS customerName
+    `SELECT o.order_no AS orderNo, o.created_by AS createdBy, o.manufacturing_unit AS unit, c.company_name AS customerName
      FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = ?`,
     [orderId],
   );
@@ -37,8 +47,9 @@ export async function notifyTeam(
   if (opts.permissions.length) {
     const [team] = await conn.query<RowDataPacket[]>(
       `SELECT u.id FROM users u
-       WHERE u.is_active = 1 AND EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = u.role_id AND rp.permission IN (?))`,
-      [opts.permissions],
+       WHERE u.is_active = 1 AND ${TEAM_SEES_ORDER}
+         AND EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = u.role_id AND rp.permission IN (?))`,
+      [order.unit, order.createdBy, opts.permissions],
     );
     for (const u of team) recipients.add(Number(u.id));
   }
@@ -71,21 +82,22 @@ export async function notifyBalanceDue(conn: PoolConnection, actorId: number, or
 
 export async function notifyStatusChange(conn: PoolConnection, actorId: number, orderId: number, to: OrderStatus, remarks?: string | null) {
   const [[order]] = await conn.query<RowDataPacket[]>(
-    `SELECT o.order_no AS orderNo, o.created_by AS createdBy, c.company_name AS customerName
+    `SELECT o.order_no AS orderNo, o.created_by AS createdBy, o.manufacturing_unit AS unit, c.company_name AS customerName
      FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = ?`,
     [orderId],
   );
   if (!order) return;
 
-  // Everyone whose role has the permission for the next step.
+  // Everyone whose role has the permission for the next step (and who may see this order).
   const next = STATUS_PERMISSION[to];
   const [team] = next
     ? await conn.query<RowDataPacket[]>(
         `SELECT u.id, u.can_view_pricing,
                 (SELECT GROUP_CONCAT(rp.permission) FROM role_permissions rp WHERE rp.role_id = u.role_id) AS permissions
          FROM users u
-         WHERE u.is_active = 1 AND EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = u.role_id AND rp.permission = ?)`,
-        [next],
+         WHERE u.is_active = 1 AND ${TEAM_SEES_ORDER}
+           AND EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = u.role_id AND rp.permission = ?)`,
+        [order.unit, order.createdBy, next],
       )
     : [[] as RowDataPacket[]];
   // Remarks can mention amounts, so people who can't see pricing get the short message.

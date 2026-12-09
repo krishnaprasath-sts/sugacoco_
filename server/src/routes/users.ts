@@ -8,6 +8,7 @@ import { audit, diff } from '../services/audit.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error.js';
 import { parse } from '../middleware/validate.js';
+import { resolveOptions } from './options.js';
 
 export const usersRouter = Router();
 usersRouter.use(requireAuth, requirePermission('users.manage'));
@@ -27,9 +28,11 @@ const password = z
   .regex(/[A-Za-z]/, 'Include at least one letter')
   .regex(/[0-9]/, 'Include at least one number');
 
-const createSchema = z.object({ name, email, role, password, canViewPricing: z.boolean().default(false) });
+/** Empty = works for every unit. A unit = sees only that unit's orders (AD3, AD4). */
+const manufacturingUnit = z.string().trim().max(100).optional().nullable().transform((v) => (v ? v : null));
+const createSchema = z.object({ name, email, role, password, canViewPricing: z.boolean().default(false), manufacturingUnit });
 const updateSchema = z
-  .object({ name, email, role, isActive: z.boolean(), canViewPricing: z.boolean() })
+  .object({ name, email, role, isActive: z.boolean(), canViewPricing: z.boolean(), manufacturingUnit })
   .partial();
 const resetSchema = z.object({ password });
 const idSchema = z.coerce.number().int().positive();
@@ -37,7 +40,7 @@ const idSchema = z.coerce.number().int().positive();
 const SELECT_LIST = `
   SELECT u.id, u.name, u.email, r.code AS role, r.name AS roleName, u.can_view_pricing AS canViewPricing,
          EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = r.id AND rp.permission = 'pricing.view') AS roleSeesPricing,
-         u.is_active AS isActive, u.last_login_at AS lastLoginAt, u.created_at AS createdAt
+         u.manufacturing_unit AS manufacturingUnit, u.is_active AS isActive, u.last_login_at AS lastLoginAt, u.created_at AS createdAt
   FROM users u JOIN roles r ON r.id = u.role_id`;
 
 type ListRow = RowDataPacket & {
@@ -48,6 +51,7 @@ type ListRow = RowDataPacket & {
   roleName: string;
   canViewPricing: number;
   roleSeesPricing: number;
+  manufacturingUnit: string | null;
   isActive: number;
   lastLoginAt: string | null;
   createdAt: string;
@@ -85,13 +89,14 @@ usersRouter.get('/', async (_req, res) => {
 usersRouter.post('/', async (req, res) => {
   const body = parse(createSchema, req.body);
   await assertRole(body.role);
+  if (body.manufacturingUnit) body.manufacturingUnit = (await resolveOptions('MANUFACTURING_UNIT', [body.manufacturingUnit], 'manufacturingUnit'))[0];
   const hash = await hashPassword(body.password);
   try {
     const id = await withTransaction(async (conn) => {
       const [result] = await conn.query<ResultSetHeader>(
-        `INSERT INTO users (name, email, password_hash, role_id, can_view_pricing)
-         VALUES (?, ?, ?, (SELECT id FROM roles WHERE code = ?), ?)`,
-        [body.name, body.email, hash, body.role, body.canViewPricing ? 1 : 0],
+        `INSERT INTO users (name, email, password_hash, role_id, can_view_pricing, manufacturing_unit)
+         VALUES (?, ?, ?, (SELECT id FROM roles WHERE code = ?), ?, ?)`,
+        [body.name, body.email, hash, body.role, body.canViewPricing ? 1 : 0, body.manufacturingUnit],
       );
       await audit(
         req,
@@ -99,7 +104,7 @@ usersRouter.post('/', async (req, res) => {
           action: 'USER_CREATED',
           entityType: 'user',
           entityId: result.insertId,
-          changes: { name: body.name, email: body.email, role: body.role, canViewPricing: body.canViewPricing },
+          changes: { name: body.name, email: body.email, role: body.role, canViewPricing: body.canViewPricing, manufacturingUnit: body.manufacturingUnit },
         },
         conn,
       );
@@ -117,6 +122,9 @@ usersRouter.patch('/:id', async (req, res) => {
   const body = parse(updateSchema, req.body);
   const existing = await getUser(id);
   if (body.role !== undefined) await assertRole(body.role);
+  if (body.manufacturingUnit) {
+    body.manufacturingUnit = (await resolveOptions('MANUFACTURING_UNIT', [body.manufacturingUnit], 'manufacturingUnit', existing.manufacturingUnit ? [existing.manufacturingUnit] : []))[0];
+  }
 
   // Stop an admin from locking themselves out.
   if (id === req.user!.id) {
@@ -130,6 +138,7 @@ usersRouter.patch('/:id', async (req, res) => {
   if (body.email !== undefined) sets.push('email = ?'), values.push(body.email);
   if (body.role !== undefined) sets.push('role_id = (SELECT id FROM roles WHERE code = ?)'), values.push(body.role);
   if (body.canViewPricing !== undefined) sets.push('can_view_pricing = ?'), values.push(body.canViewPricing ? 1 : 0);
+  if (body.manufacturingUnit !== undefined) sets.push('manufacturing_unit = ?'), values.push(body.manufacturingUnit);
   if (body.isActive !== undefined) sets.push('is_active = ?'), values.push(body.isActive ? 1 : 0);
 
   // Deactivating or changing role logs the user out everywhere.

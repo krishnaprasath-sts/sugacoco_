@@ -49,6 +49,12 @@ export type StageRow = {
   /** Documentation queue, after the BL is released: documents couriered / emailed. */
   couriered?: boolean;
   emailed?: boolean;
+  /** Documentation queue: invoice checked by Documentation / confirmed by Sales (before the BL release). */
+  invoiceChecked?: boolean;
+  invoiceConfirmed?: boolean;
+  /** Containers planned for this shipment. */
+  shipmentContainers?: number | null;
+  manufacturingUnit?: string | null;
 };
 
 // ───────────── Packaging ─────────────
@@ -158,6 +164,9 @@ export function useSaveRelease(orderId: number) {
     onSuccess: refresh,
   });
 }
+/** Freight forwarder and the number of containers in this shipment. */
+export const useSaveBooking = (orderId: number) =>
+  useOrderMutation<{ forwarderName: string | null; shipmentContainers: number | null }>(orderId, () => `/documentation/orders/${orderId}/booking`, 'PATCH');
 export const useCompleteDocumentation = (orderId: number) =>
   useOrderMutation<{ remarks?: string | null }>(orderId, () => `/documentation/orders/${orderId}/complete`);
 /** Pre-shipment document checklist of one order: add a line, tick / un-tick it, remove it. */

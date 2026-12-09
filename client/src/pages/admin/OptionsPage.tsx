@@ -123,9 +123,9 @@ function ListCard({ list, options }: { list: ListDef; options: Option[] }) {
                 {o.label}
                 {!o.isActive && ' (hidden)'}
               </Typography>
-              {/* Incoterms: is sea freight included? If yes, the shipping charge is required on the order. */}
+              {/* Incoterms: is sea freight included? If yes, the order form offers a shipping charge (optional). */}
               {list.key === 'INCOTERM' && (
-                <Tooltip title={o.needsShipping ? 'Shipping charge is required on orders. Click to change.' : 'Shipping charge is optional on orders. Click to change.'}>
+                <Tooltip title={o.needsShipping ? 'Orders can carry a shipping charge (optional). Click to change.' : 'No shipping charge on orders with this incoterm. Click to change.'}>
                   <Chip
                     size="small"
                     clickable

@@ -29,6 +29,8 @@ import { notificationsRouter } from './routes/notifications.js';
 import { summaryRouter } from './routes/summary.js';
 import { pdfRouter } from './routes/pdf.js';
 import { errorHandler, notFound } from './middleware/error.js';
+import { orderAccess } from './services/access.js';
+import { refundsRouter } from './routes/refunds.js';
 
 export function createApp() {
   const app = express();
@@ -56,6 +58,9 @@ export function createApp() {
     }),
   );
 
+  // An order named by id in the URL must be one the signed-in user may see (own orders / own unit).
+  app.use('/api', orderAccess);
+
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);
   app.use('/api/users', usersRouter);
@@ -69,6 +74,7 @@ export function createApp() {
   app.use('/api/packaging', packagingRouter);
   app.use('/api/documentation', documentationRouter);
   app.use('/api/accounts', accountsRouter);
+  app.use('/api', refundsRouter); // /api/orders/:id/refunds, /api/refunds/:id/…, /api/refunds
   app.use('/api/admin', adminRouter);
   app.use('/api/reports', reportsRouter);
   app.use('/api/notifications', notificationsRouter);

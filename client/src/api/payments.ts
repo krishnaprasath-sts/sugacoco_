@@ -29,6 +29,8 @@ export type RecentVerification = {
   verifiedByName: string;
   paymentType: 'ADVANCE' | 'BALANCE';
   amount: string;
+  amountReceived: string | null;
+  bankCharges: string | null;
   currency: string;
   orderId: number;
   orderNo: string;
@@ -48,6 +50,8 @@ export type VerifyInput = {
   bankCreditDate: string | null;
   bankCreditReference: string | null;
   amountReceived: number | null;
+  /** What the bank deducted. Required when approving an advance (0 when nothing was deducted). */
+  bankCharges: number | null;
   remarks: string | null;
 };
 

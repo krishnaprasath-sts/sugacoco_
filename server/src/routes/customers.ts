@@ -10,6 +10,7 @@ import { audit, diff } from '../services/audit.js';
 import { AVAILABLE_SQL } from '../services/credit.js';
 import { stripPricing } from '../services/orders.js';
 import { resolveOptions } from './options.js';
+import { assertCustomerVisible, customerScope, orderScope } from '../services/access.js';
 
 export const customersRouter = Router();
 // Anyone who works with customers or their money may look them up.
@@ -91,8 +92,11 @@ export async function customerCredit(customerId: number) {
 
 customersRouter.get('/', async (req, res) => {
   const { q, page, pageSize } = parse(listQuery, req.query);
-  const where: string[] = ['c.is_active = 1'];
-  const params: unknown[] = [];
+  // An associate sees only their own customers (AD3).
+  const scope = customerScope(req.user!);
+  const own = orderScope(req.user!);
+  const where: string[] = ['c.is_active = 1', scope.sql];
+  const params: unknown[] = [...scope.params];
   if (q) {
     where.push('(c.company_name LIKE ? OR c.contact_person LIKE ? OR c.email LIKE ? OR c.phone LIKE ? OR c.country LIKE ?)');
     const like = `%${q}%`;
@@ -102,26 +106,29 @@ customersRouter.get('/', async (req, res) => {
   const [[count]] = await pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM customers c ${whereSql}`, params);
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT ${COLUMNS},
-            (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id) AS orderCount,
-            (SELECT MAX(o.pi_date) FROM orders o WHERE o.customer_id = c.id) AS lastOrderDate
-     FROM customers c ${whereSql}
+            (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id AND ${own.sql}) AS orderCount,
+            (SELECT MAX(o.pi_date) FROM orders o WHERE o.customer_id = c.id AND ${own.sql}) AS lastOrderDate,
+            cu.name AS createdByName
+     FROM customers c JOIN users cu ON cu.id = c.created_by ${whereSql}
      ORDER BY c.company_name
      LIMIT ? OFFSET ?`,
-    [...params, pageSize, (page - 1) * pageSize],
+    [...own.params, ...own.params, ...params, pageSize, (page - 1) * pageSize],
   );
   res.json({ customers: rows, total: count.total, page, pageSize });
 });
 
 customersRouter.get('/:id', async (req, res) => {
   const id = parse(z.coerce.number().int().positive(), req.params.id);
+  await assertCustomerVisible(req.user!, id);
   const [[customer]] = await pool.query<RowDataPacket[]>(`SELECT ${COLUMNS} FROM customers c WHERE c.id = ?`, [id]);
   if (!customer) throw new HttpError(404, 'Customer not found');
 
+  const own = orderScope(req.user!);
   const [orders] = await pool.query<RowDataPacket[]>(
-    `SELECT id, order_no AS orderNo, pi_number AS piNumber, pi_date AS piDate, currency,
-            total_value AS totalValue, status, created_at AS createdAt
-     FROM orders WHERE customer_id = ? ORDER BY pi_date DESC, id DESC`,
-    [id],
+    `SELECT o.id, o.order_no AS orderNo, o.pi_number AS piNumber, o.pi_date AS piDate, o.currency,
+            o.total_value AS totalValue, o.status, o.created_at AS createdAt
+     FROM orders o WHERE o.customer_id = ? AND ${own.sql} ORDER BY o.pi_date DESC, o.id DESC`,
+    [id, ...own.params],
   );
   // Order values and credit balances are money: only for people who may see prices.
   const pricing = req.user!.canViewPricing;
@@ -152,6 +159,7 @@ customersRouter.post('/', requirePermission('customers.manage'), async (req, res
 customersRouter.patch('/:id', requirePermission('customers.manage'), async (req, res) => {
   const id = parse(z.coerce.number().int().positive(), req.params.id);
   const body = parse(customerSchema.partial(), req.body);
+  await assertCustomerVisible(req.user!, id);
   const [[existing]] = await pool.query<RowDataPacket[]>(`SELECT ${COLUMNS} FROM customers c WHERE c.id = ?`, [id]);
   if (!existing) throw new HttpError(404, 'Customer not found');
   if (body.manufacturingUnit) {

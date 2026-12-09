@@ -12,6 +12,7 @@ import { missingAtAdvance } from '../services/orders.js';
 import { toDecimal } from '../lib/money.js';
 import { amount, optionalDate } from '../lib/validation.js';
 import type { OrderStatus } from '../workflow/statuses.js';
+import { orderScope } from '../services/access.js';
 
 export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth, requirePermission('payments.verify'));
@@ -32,6 +33,8 @@ const verifySchema = z.object({
   bankCreditDate: optionalDate,
   bankCreditReference: optionalText(100),
   amountReceived: amount('Enter the amount credited in the bank', { allowZero: true }).optional().nullable(),
+  /** What the bank deducted (A1). Required when an advance is approved; 0 when nothing was deducted. */
+  bankCharges: amount('Enter the bank charges (0 if none)', { allowZero: true }).optional().nullable(),
   remarks: optionalText(2000),
 });
 
@@ -58,6 +61,7 @@ paymentsRouter.post('/:id/verify', async (req, res) => {
     const fields: Record<string, string> = {};
     if (body.decision === 'REJECTED' && !body.remarks) fields.remarks = 'Give the reason so Sales can follow up with the customer';
     if (body.decision === 'APPROVED' && body.amountReceived == null) fields.amountReceived = 'Enter the amount credited in the company bank';
+    if (body.decision === 'APPROVED' && payment.payment_type === 'ADVANCE' && body.bankCharges == null) fields.bankCharges = 'Enter the bank charges (0 if the bank deducted nothing)';
     if (Object.keys(fields).length) throw new HttpError(400, 'Please check the highlighted fields', { fields });
     if (payment.payment_type === 'ADVANCE' && body.decision === 'APPROVED') {
       // PI, Quotation and the SWIFT copy must be on the order before it can go to production (S5, S7).
@@ -73,10 +77,11 @@ paymentsRouter.post('/:id/verify', async (req, res) => {
     }
 
     const [v] = await conn.query<ResultSetHeader>(
-      `INSERT INTO payment_verifications (payment_id, decision, bank_credit_date, bank_credit_reference, amount_received, remarks, verified_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO payment_verifications (payment_id, decision, bank_credit_date, bank_credit_reference, amount_received, bank_charges, remarks, verified_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [paymentId, body.decision, body.bankCreditDate, body.bankCreditReference,
-       body.amountReceived != null ? toDecimal(body.amountReceived) : null, body.remarks, req.user!.id],
+       body.amountReceived != null ? toDecimal(body.amountReceived) : null,
+       body.decision === 'APPROVED' && body.bankCharges != null ? toDecimal(body.bankCharges) : null, body.remarks, req.user!.id],
     );
     await conn.query('UPDATE payments SET status = ? WHERE id = ?', [body.decision, paymentId]);
     if (body.decision === 'APPROVED') {
@@ -104,7 +109,8 @@ paymentsRouter.post('/:id/verify', async (req, res) => {
 });
 
 /** Orders waiting for Accounts, newest first, plus recently verified payments. */
-paymentsRouter.get('/queue', async (_req, res) => {
+paymentsRouter.get('/queue', async (req, res) => {
+  const scope = orderScope(req.user!);
   const [rows] = await pool.query<RowDataPacket[]>(
     `SELECT o.id, o.order_no AS orderNo, o.pi_number AS piNumber, o.currency, o.status,
             o.status_changed_at AS statusChangedAt, c.company_name AS customerName,
@@ -120,21 +126,24 @@ paymentsRouter.get('/queue', async (_req, res) => {
      LEFT JOIN payments p ON p.order_id = o.id AND p.status = 'PENDING'
           AND p.payment_type = IF(o.status = 'AWAITING_ADVANCE_VERIFICATION', 'ADVANCE', 'BALANCE')
      LEFT JOIN users u ON u.id = p.recorded_by
-     WHERE o.status IN ('AWAITING_ADVANCE_VERIFICATION', 'AWAITING_BALANCE_VERIFICATION')
+     WHERE o.status IN ('AWAITING_ADVANCE_VERIFICATION', 'AWAITING_BALANCE_VERIFICATION') AND ${scope.sql}
      ORDER BY COALESCE(p.recorded_at, o.status_changed_at) DESC, o.id DESC`,
+    scope.params,
   );
   const [recent] = await pool.query<RowDataPacket[]>(
     // STRAIGHT_JOIN: walk the newest verifications first and stop at 30 (otherwise MariaDB may start from customers and sort everything).
     `SELECT STRAIGHT_JOIN v.id, v.decision, v.remarks, v.verified_at AS verifiedAt, vu.name AS verifiedByName,
-            p.payment_type AS paymentType, p.amount, p.currency,
+            p.payment_type AS paymentType, p.amount, p.currency, v.amount_received AS amountReceived, v.bank_charges AS bankCharges,
             o.id AS orderId, o.order_no AS orderNo, c.company_name AS customerName
      FROM payment_verifications v
      JOIN payments p ON p.id = v.payment_id
      JOIN orders o ON o.id = p.order_id
      JOIN customers c ON c.id = o.customer_id
      JOIN users vu ON vu.id = v.verified_by
+     WHERE ${scope.sql}
      ORDER BY v.verified_at DESC, v.id DESC
      LIMIT 30`,
+    scope.params,
   );
   const items = rows.map((r) => ({ ...r, paymentId: r.paymentId as number | null, voucherCount: Number(r.voucherCount) }));
   res.json({

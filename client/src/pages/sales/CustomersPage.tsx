@@ -131,6 +131,12 @@ export default function CustomersPage({ basePath = '/sales/customers', readOnly 
                       >
                         {c.companyName}
                       </Typography>
+                      {/* MD/Admin sees whose customer it is. */}
+                      {readOnly && c.createdByName && (
+                        <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                          Added by {c.createdByName}
+                        </Typography>
+                      )}
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2">{c.contactPerson ?? '—'}</Typography>
