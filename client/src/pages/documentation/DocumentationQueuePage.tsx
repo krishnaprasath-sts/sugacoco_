@@ -57,7 +57,7 @@ export default function DocumentationQueuePage({ defaultTab = 'start' }: { defau
       <PageHeader overline={`Welcome back, ${me?.name ?? ''}`} title={defaultTab === 'release' ? 'BL Release' : 'Documentation Queue'} subtitle="Container booking, loading, gate-in, BL release, then documents courier and email." />
       <Grid container spacing={2.5} sx={{ mb: 3 }}>
         {[
-          { key: 'start', color: 'violet' as const, icon: <PlaylistAddOutlined /> },
+          { key: 'start', color: 'slate' as const, icon: <PlaylistAddOutlined /> },
           { key: 'loading', color: 'teal' as const, icon: <LocalShippingOutlined /> },
           { key: 'release', color: 'pink' as const, icon: <DescriptionOutlined /> },
           { key: 'delivery', color: 'olive' as const, icon: <AccountBalanceOutlined /> },

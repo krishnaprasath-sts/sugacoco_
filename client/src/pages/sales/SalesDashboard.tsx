@@ -18,7 +18,7 @@ import { SALES_FILTERS } from './MyOrdersPage';
 
 const TILES: { key: string; label: string; color: StatColor; icon: React.ReactNode }[] = [
   { key: 'action', label: 'Rejected · needs action', color: 'pink', icon: <ErrorOutline /> },
-  { key: 'accounts', label: 'With Accounts', color: 'violet', icon: <AccountBalanceOutlined /> },
+  { key: 'accounts', label: 'With Accounts', color: 'slate', icon: <AccountBalanceOutlined /> },
   { key: 'production', label: 'Production & packaging', color: 'olive', icon: <PrecisionManufacturingOutlined /> },
   { key: 'shipping', label: 'Shipping & documents', color: 'teal', icon: <LocalShippingOutlined /> },
   { key: 'closed', label: 'Completed', color: 'green', icon: <TaskAltOutlined /> },

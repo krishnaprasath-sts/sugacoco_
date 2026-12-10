@@ -58,7 +58,7 @@ export default function PackagingQueuePage() {
       <PageHeader overline={`Welcome back, ${me?.name ?? ''}`} title="Packaging Queue" subtitle="Orders passed by QC. Issues first, then newest first." />
       <Grid container spacing={2.5} sx={{ mb: 3 }}>
         {[
-          { label: 'Not started', color: 'violet' as const, icon: <HourglassEmptyOutlined />, value: n('AWAITING_PACKAGING') },
+          { label: 'Not started', color: 'slate' as const, icon: <HourglassEmptyOutlined />, value: n('AWAITING_PACKAGING') },
           { label: 'In progress', color: 'teal' as const, icon: <Inventory2Outlined />, value: n('PACKAGING_IN_PROGRESS') },
           { label: 'On hold', color: 'olive' as const, icon: <PauseCircleOutline />, value: n('PACKAGING_ON_HOLD') },
           { label: 'Issue / rework', color: 'pink' as const, icon: <ReportProblemOutlined />, value: n('PACKAGING_ISSUE') },

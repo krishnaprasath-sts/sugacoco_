@@ -77,7 +77,7 @@ export default function LoginPage() {
       >
         {/* Decorative circles */}
         <Box aria-hidden sx={{ position: 'absolute !important', zIndex: '0 !important', width: 420, height: 420, borderRadius: '50%', bgcolor: 'rgba(255,255,255,0.06)', top: -160, right: -140 }} />
-        <Box aria-hidden sx={{ position: 'absolute !important', zIndex: '0 !important', width: 300, height: 300, borderRadius: '50%', background: 'linear-gradient(135deg, rgba(142,63,176,0.55), rgba(124,92,230,0.35))', bottom: -110, left: -90 }} />
+        <Box aria-hidden sx={{ position: 'absolute !important', zIndex: '0 !important', width: 300, height: 300, borderRadius: '50%', background: 'linear-gradient(135deg, rgba(245,130,32,0.55), rgba(194,84,10,0.30))', bottom: -110, left: -90 }} />
         <Logo width={150} />
         <Box>
           <Typography variant="h4" component="p" sx={{ maxWidth: 420 }}>
@@ -111,7 +111,7 @@ export default function LoginPage() {
         </Typography>
       </Box>
 
-      {/* Form column. On phones the plum design fills the whole screen and the form floats on it as a card. */}
+      {/* Form column. On phones the dark design fills the whole screen and the form floats on it as a card. */}
       <Box
         component="main"
         sx={{
@@ -126,7 +126,7 @@ export default function LoginPage() {
         }}
       >
         <Box aria-hidden sx={{ display: { md: 'none' }, position: 'absolute', width: 300, height: 300, borderRadius: '50%', bgcolor: 'rgba(255,255,255,0.06)', top: -120, right: -100 }} />
-        <Box aria-hidden sx={{ display: { md: 'none' }, position: 'absolute', width: 260, height: 260, borderRadius: '50%', background: 'linear-gradient(135deg, rgba(142,63,176,0.55), rgba(124,92,230,0.35))', bottom: -100, left: -90 }} />
+        <Box aria-hidden sx={{ display: { md: 'none' }, position: 'absolute', width: 260, height: 260, borderRadius: '50%', background: 'linear-gradient(135deg, rgba(245,130,32,0.55), rgba(194,84,10,0.30))', bottom: -100, left: -90 }} />
         <Box
           sx={{
             display: { xs: 'flex', md: 'none' },
@@ -160,7 +160,7 @@ export default function LoginPage() {
             py: { xs: 4.5, md: 0 },
             bgcolor: { xs: 'background.paper', md: 'transparent' },
             borderRadius: { xs: '18px', md: 0 },
-            boxShadow: { xs: '0 20px 48px rgba(20,6,30,0.35)', md: 'none' },
+            boxShadow: { xs: '0 20px 48px rgba(0,0,0,0.35)', md: 'none' },
             position: 'relative',
           }}
         >

@@ -72,7 +72,7 @@ type Props<T> = {
 /** One "Total" line. `values`: column label → what to show under that column. */
 export type TotalLine = { key: string; label: ReactNode; values: Record<string, ReactNode> };
 
-const TOTAL_BG = (t: { palette: { mode: string } }) => (t.palette.mode === 'dark' ? 'rgba(181, 89, 192, 0.16)' : '#F3EEF7');
+const TOTAL_BG = (t: { palette: { mode: string } }) => (t.palette.mode === 'dark' ? 'rgba(245, 130, 32, 0.14)' : '#FBF1E8');
 
 export default function ResponsiveTable<T>({ columns, rows, rowKey, loading, minWidth, onRowClick, ariaLabel, rowSx, size, totals }: Props<T>) {
   const theme = useTheme();
@@ -107,8 +107,8 @@ export default function ResponsiveTable<T>({ columns, rows, rowKey, loading, min
               py: 1.75,
               cursor: onRowClick ? 'pointer' : undefined,
               transition: 'background-color 180ms ease',
-              '&:hover': onRowClick ? { bgcolor: (t) => t.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.05)' : '#FAF7FC' } : undefined,
-              '&:active': onRowClick ? { bgcolor: (t) => t.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.08)' : '#F4EFF9' } : undefined,
+              '&:hover': onRowClick ? { bgcolor: (t) => t.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.05)' : '#FAFAFB' } : undefined,
+              '&:active': onRowClick ? { bgcolor: (t) => t.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.08)' : '#F1F2F4' } : undefined,
             }}
           >
             {(titles.length > 0 || ends.length > 0) && (
@@ -196,7 +196,7 @@ export default function ResponsiveTable<T>({ columns, rows, rowKey, loading, min
               ))}
             </TableRow>
           ))}
-          {/* Totals: shaded, bold, with a plum line above the first one so they stand apart from the rows. */}
+          {/* Totals: shaded, bold, with a coloured line above the first one so they stand apart from the rows. */}
           {rows.length > 0 &&
             totals?.map((t, ti) => {
               // The label runs across the empty columns before the first figure, so a longer label has room.

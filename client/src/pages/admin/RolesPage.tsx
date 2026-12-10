@@ -171,11 +171,11 @@ function RoleList({ roles, selectedId, onSelect }: { roles: ManagedRole[]; selec
                 borderRadius: '12px',
                 mb: 0.5,
                 '&.Mui-selected': {
-                  bgcolor: (t) => t.palette.mode === 'dark' ? 'rgba(181, 89, 192, 0.20)' : '#F3ECF7',
-                  boxShadow: (t) => `inset 3px 0 0 ${t.palette.mode === 'dark' ? BRAND.darkPrimary : BRAND.plum}`,
+                  bgcolor: (t) => t.palette.mode === 'dark' ? 'rgba(245, 130, 32, 0.20)' : '#FDEFE2',
+                  boxShadow: (t) => `inset 3px 0 0 ${t.palette.mode === 'dark' ? BRAND.orange : BRAND.orangeDeep}`,
                 },
                 '&.Mui-selected:hover': {
-                  bgcolor: (t) => t.palette.mode === 'dark' ? 'rgba(181, 89, 192, 0.28)' : '#EDE3F3',
+                  bgcolor: (t) => t.palette.mode === 'dark' ? 'rgba(245, 130, 32, 0.28)' : '#FBE3CF',
                 },
               }}
             >
@@ -430,7 +430,7 @@ function PermissionGroupBlock(props: {
             fontWeight: 700,
             letterSpacing: '0.12em',
             textTransform: 'uppercase',
-            color: (t) => t.palette.mode === 'dark' ? '#D6A8E4' : BRAND.plum,
+            color: (t) => t.palette.mode === 'dark' ? '#FFA04D' : BRAND.orangeDeep,
           }}
         >
           {group.title}
@@ -464,15 +464,15 @@ function PermissionGroupBlock(props: {
                 borderRadius: '14px',
                 border: '1px solid',
                 borderColor: (t) => checked
-                  ? (t.palette.mode === 'dark' ? '#5E2B6D' : '#D9C4E4')
-                  : (t.palette.mode === 'dark' ? '#2E223D' : '#ECE8F1'),
+                  ? (t.palette.mode === 'dark' ? '#8A4A16' : '#F3C9A5')
+                  : (t.palette.mode === 'dark' ? '#303030' : '#E9EAEE'),
                 bgcolor: (t) => checked
-                  ? (t.palette.mode === 'dark' ? 'rgba(181, 89, 192, 0.12)' : '#FAF5FC')
-                  : (t.palette.mode === 'dark' ? '#140E1E' : 'background.paper'),
+                  ? (t.palette.mode === 'dark' ? 'rgba(245, 130, 32, 0.12)' : '#FFF7F0')
+                  : (t.palette.mode === 'dark' ? '#1A1A1A' : 'background.paper'),
                 cursor: reason ? 'default' : 'pointer',
                 transition: 'background-color 150ms, border-color 150ms',
                 '&:hover': reason ? undefined : {
-                  borderColor: (t) => t.palette.mode === 'dark' ? '#8E3FB0' : '#CDB3DB',
+                  borderColor: (t) => t.palette.mode === 'dark' ? '#C2540A' : '#E8A66F',
                 },
               }}
             >
@@ -534,12 +534,12 @@ function CompareTable({ data, onPick }: { data: RolesResponse; onPick: (id: numb
                 <TableCell
                   colSpan={data.roles.length + 1}
                   sx={{
-                    bgcolor: (t) => t.palette.mode === 'dark' ? 'rgba(181, 89, 192, 0.16)' : '#F7F3FA',
+                    bgcolor: (t) => t.palette.mode === 'dark' ? 'rgba(245, 130, 32, 0.16)' : '#FFF4EA',
                     fontSize: 11.5,
                     fontWeight: 700,
                     letterSpacing: '0.12em',
                     textTransform: 'uppercase',
-                    color: (t) => t.palette.mode === 'dark' ? '#D6A8E4' : BRAND.plum,
+                    color: (t) => t.palette.mode === 'dark' ? '#FFA04D' : BRAND.orangeDeep,
                   }}
                 >
                   {g.title}

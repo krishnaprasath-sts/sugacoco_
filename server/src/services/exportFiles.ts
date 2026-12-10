@@ -10,7 +10,16 @@ import { env } from '../config/env.js';
 export const LOGO_PATH = fileURLToPath(new URL('../../assets/sugacoco-logo.png', import.meta.url));
 export const hasLogo = existsSync(LOGO_PATH);
 
-const PLUM = '6B2170';
+// Brand colours, taken from the logo (hex without '#', so the same values serve Excel and PDF):
+// orange for bands and rules, a deeper orange for text on white, charcoal for header fills.
+const ORANGE = 'F58220';
+const ACCENT = 'C2540A';
+const ACCENT_DARK = '9A4208';
+const INK = '2B2B2B';
+const TINT = 'FFF4EA';
+const BOX = 'F3F4F6';
+const ZEBRA = 'FAFAFB';
+const RULE = 'E5E7EB';
 
 export type ColType = 'text' | 'number' | 'money' | 'date' | 'datetime';
 export type Col = { header: string; type?: ColType; width?: number };
@@ -138,7 +147,7 @@ async function sendXlsx(res: Response, { name, title, subtitle, cols, rows, foot
     properties: { defaultRowHeight: 20 },
   });
   const last = cols.length;
-  const border = { style: 'thin' as const, color: { argb: 'FFE3DFEA' } };
+  const border = { style: 'thin' as const, color: { argb: `FF${RULE}` } };
   const borders = { top: border, left: border, bottom: border, right: border };
   const solid = (argb: string) => ({ type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb } });
   // Summary boxes take 2 rows + a gap per currency, from row 6; the table header comes after them.
@@ -160,7 +169,7 @@ async function sendXlsx(res: Response, { name, title, subtitle, cols, rows, foot
     ws.addImage(img, { tl: { col: 0.15, row: 0.15 }, ext: { width: 132, height: 56 } });
   }
   const titleLines: [string, Partial<ExcelJS.Font>][] = [
-    [title, { bold: true, size: 16, color: { argb: `FF${PLUM}` } }],
+    [title, { bold: true, size: 16, color: { argb: `FF${ACCENT}` } }],
     [subtitle ?? '', { size: 10, color: { argb: 'FF4B5563' } }],
     [`Downloaded ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })}  ·  ${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`, { size: 9, italic: true, color: { argb: 'FF9CA3AF' } }],
   ];
@@ -196,16 +205,16 @@ async function sendXlsx(res: Response, { name, title, subtitle, cols, rows, foot
       let have = 0;
       for (let c = from; c <= to; c++) have += width(c);
       if (have < need) ws.getColumn(to).width = width(to) + (need - have);
-      const first = i === 0; // the currency box is filled plum
+      const first = i === 0; // the currency box is filled charcoal
       for (const [row, text, font] of [
-        [top, b.label.toUpperCase(), { size: 8, color: { argb: first ? 'FFE9D8EE' : 'FF6B7280' } }],
-        [top + 1, b.value, { size: 13, bold: true, color: { argb: first ? 'FFFFFFFF' : 'FF1F1038' } }],
+        [top, b.label.toUpperCase(), { size: 8, color: { argb: first ? 'FFFFA04D' : 'FF6B7280' } }],
+        [top + 1, b.value, { size: 13, bold: true, color: { argb: first ? 'FFFFFFFF' : 'FF1F1F1F' } }],
       ] as [number, string, Partial<ExcelJS.Font>][]) {
         if (to > from) ws.mergeCells(row, from, row, to);
         const cell = ws.getCell(row, from);
         cell.value = text;
         cell.font = font;
-        cell.fill = solid(first ? `FF${PLUM}` : 'FFF5F0F8');
+        cell.fill = solid(first ? `FF${INK}` : `FF${BOX}`);
         cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
         // A white line on the right keeps the boxes apart.
         if (!lastBox) ws.getCell(row, to).border = { right: { style: 'medium', color: { argb: 'FFFFFFFF' } } };
@@ -221,7 +230,7 @@ async function sendXlsx(res: Response, { name, title, subtitle, cols, rows, foot
     const cell = headerRow.getCell(i + 1);
     cell.value = c.header;
     cell.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${PLUM}` } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${INK}` } };
     cell.alignment = { vertical: 'middle', horizontal: c.type === 'money' || c.type === 'number' ? 'right' : 'left', indent: 1 };
     cell.border = borders;
   });
@@ -245,13 +254,13 @@ async function sendXlsx(res: Response, { name, title, subtitle, cols, rows, foot
       cell.font = { size: 10, color: { argb: 'FF111827' } };
       cell.alignment = { vertical: 'middle', horizontal: type === 'money' || type === 'number' ? 'right' : 'left', indent: type === 'text' ? 1 : 0 };
       cell.border = borders;
-      if (ri % 2) cell.fill = solid('FFFAF8FC');
+      if (ri % 2) cell.fill = solid(`FF${ZEBRA}`);
     });
   });
 
   // Total rows: straight under the table, numbers under their own columns, so they read as part of it.
   let fr = HEAD + rows.length + 1;
-  const strong = { style: 'medium' as const, color: { argb: `FF${PLUM}` } };
+  const strong = { style: 'medium' as const, color: { argb: `FF${ORANGE}` } };
   (totals ?? []).forEach((t, ti) => {
     const row = ws.getRow(fr);
     row.height = 26;
@@ -263,10 +272,10 @@ async function sendXlsx(res: Response, { name, title, subtitle, cols, rows, foot
       else if (!isEmpty(v)) cell.value = type === 'money' || type === 'number' ? Number(v) : String(v);
       const numFmt = xlFormat(type, t.currency, v);
       if (numFmt) cell.numFmt = numFmt;
-      cell.font = { bold: true, size: 10.5, color: { argb: `FF${PLUM}` } };
-      cell.fill = solid('FFF3EEF7');
+      cell.font = { bold: true, size: 10.5, color: { argb: `FF${ACCENT_DARK}` } };
+      cell.fill = solid(`FF${TINT}`);
       cell.alignment = { vertical: 'middle', horizontal: type === 'money' || type === 'number' ? 'right' : 'left', indent: type === 'text' ? 1 : 0 };
-      // A plum line above the first total row separates the totals from the data.
+      // An orange line above the first total row separates the totals from the data.
       cell.border = { ...borders, ...(ti === 0 ? { top: strong } : {}) };
     });
     fr++;
@@ -322,17 +331,17 @@ function sendPdf(res: Response, { name, title, subtitle, cols, rows, footer, cur
   const align = (c: Col) => (c.type === 'money' || c.type === 'number' ? 'right' : 'left') as 'left' | 'right';
 
   // Header block on the first page.
-  doc.rect(0, 0, doc.page.width, 5).fill(`#${PLUM}`);
+  doc.rect(0, 0, doc.page.width, 5).fill(`#${ORANGE}`);
   let y = 20;
   if (hasLogo) doc.image(LOGO_PATH, L, y, { height: 44 });
   const tx = hasLogo ? L + 120 : L;
-  doc.fillColor(`#${PLUM}`).font('Helvetica-Bold').fontSize(16).text(title, tx, y + 2, { width: R - tx });
+  doc.fillColor(`#${ACCENT}`).font('Helvetica-Bold').fontSize(16).text(title, tx, y + 2, { width: R - tx });
   doc.fillColor('#6B7280').font('Helvetica').fontSize(9);
   if (subtitle) doc.text(subtitle, tx, doc.y + 2, { width: R - tx });
   doc.text(`Downloaded ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })}  ·  ${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`, tx, doc.y + 1, { width: R - tx });
   y = Math.max(y + 50, doc.y + 10);
 
-  // Summary: one line of boxes per currency. A plum box with the currency, then the headline figures.
+  // Summary: one line of boxes per currency. A charcoal box with the currency, then the headline figures.
   // The font shrinks a little when a figure is too long for its box.
   const fitted = (text: string, width: number, size: number, min = 6.5) => {
     doc.fontSize(size);
@@ -346,15 +355,15 @@ function sendPdf(res: Response, { name, title, subtitle, cols, rows, footer, cur
     const chipW = 78;
     const boxH = 40;
     const boxW = (W - chipW - gap * boxes.length) / boxes.length;
-    doc.roundedRect(L, y, chipW, boxH, 5).fill(`#${PLUM}`);
-    doc.fillColor('#E9D8EE').font('Helvetica').fontSize(7).text('CURRENCY', L, y + 8, { width: chipW, align: 'center' });
+    doc.roundedRect(L, y, chipW, boxH, 5).fill(`#${INK}`);
+    doc.fillColor('#FFA04D').font('Helvetica').fontSize(7).text('CURRENCY', L, y + 8, { width: chipW, align: 'center' });
     doc.fillColor('#FFFFFF').font('Helvetica-Bold');
     doc.text(fitted(group.heading, chipW - 12, 14), L, y + 19, { width: chipW, align: 'center' });
     let x = L + chipW + gap;
     for (const b of boxes) {
-      doc.roundedRect(x, y, boxW, boxH, 5).fill('#F5F0F8');
+      doc.roundedRect(x, y, boxW, boxH, 5).fill(`#${BOX}`);
       doc.fillColor('#6B7280').font('Helvetica').fontSize(7).text(b.label.toUpperCase(), x + 10, y + 8, { width: boxW - 20 });
-      doc.fillColor('#1F1038').font('Helvetica-Bold');
+      doc.fillColor('#1F1F1F').font('Helvetica-Bold');
       doc.text(fitted(b.value, boxW - 20, 13), x + 10, y + 19, { width: boxW - 20 });
       x += boxW + gap;
     }
@@ -373,7 +382,7 @@ function sendPdf(res: Response, { name, title, subtitle, cols, rows, footer, cur
   const drawHead = () => {
     doc.font('Helvetica-Bold').fontSize(headSize);
     const h = Math.max(20, ...cols.map((c, i) => doc.heightOfString(c.header, { width: widths[i] - 8 }) + 10));
-    doc.rect(L, y, W, h).fill(`#${PLUM}`);
+    doc.rect(L, y, W, h).fill(`#${INK}`);
     let x = L;
     cols.forEach((c, i) => {
       doc.fillColor('#FFFFFF').text(c.header, x + 4, y + 5, { width: widths[i] - 8, align: align(c) });
@@ -394,14 +403,14 @@ function sendPdf(res: Response, { name, title, subtitle, cols, rows, footer, cur
       drawHead();
       doc.font('Helvetica').fontSize(8);
     }
-    if (ri % 2) doc.rect(L, y, W, h).fill('#FAF8FC');
+    if (ri % 2) doc.rect(L, y, W, h).fill(`#${ZEBRA}`);
     let x = L;
     cells.forEach((s, i) => {
       doc.fillColor('#111827').text(s, x + 4, y + 4, { width: widths[i] - 8, align: align(cols[i]) });
       x += widths[i];
     });
     y += h;
-    doc.moveTo(L, y).lineTo(R, y).strokeColor('#E3DFEA').lineWidth(0.5).stroke();
+    doc.moveTo(L, y).lineTo(R, y).strokeColor(`#${RULE}`).lineWidth(0.5).stroke();
   });
 
   // Total rows: a shaded band straight under the table, each figure under its own column.
@@ -412,9 +421,9 @@ function sendPdf(res: Response, { name, title, subtitle, cols, rows, footer, cur
       y = 30;
       drawHead();
     }
-    doc.rect(L, y, W, h).fill('#F3EEF7');
-    if (ti === 0) doc.moveTo(L, y).lineTo(R, y).strokeColor(`#${PLUM}`).lineWidth(1.2).stroke();
-    doc.fillColor(`#${PLUM}`).font('Helvetica-Bold');
+    doc.rect(L, y, W, h).fill(`#${TINT}`);
+    if (ti === 0) doc.moveTo(L, y).lineTo(R, y).strokeColor(`#${ORANGE}`).lineWidth(1.2).stroke();
+    doc.fillColor(`#${ACCENT_DARK}`).font('Helvetica-Bold');
     // The label runs across the empty columns before the first figure.
     const firstFigure = cols.findIndex((_, i) => !isEmpty(t.cells[i]));
     const labelCols = Math.max(1, firstFigure < 0 ? cols.length : firstFigure);
@@ -432,7 +441,7 @@ function sendPdf(res: Response, { name, title, subtitle, cols, rows, footer, cur
       x += widths[i];
     });
     y += h;
-    doc.moveTo(L, y).lineTo(R, y).strokeColor('#E3DFEA').lineWidth(0.5).stroke();
+    doc.moveTo(L, y).lineTo(R, y).strokeColor(`#${RULE}`).lineWidth(0.5).stroke();
   });
 
   if (footer?.length) {

@@ -22,7 +22,7 @@ const ConfirmContext = createContext<(options: ConfirmOptions) => Promise<boolea
 const ANCHOR = { vertical: 'top', horizontal: 'right' } as const;
 const POSITION_SX = { top: { xs: 72, sm: 80 }, right: { xs: 12, sm: 24 }, left: { xs: 12, sm: 'auto' } };
 const CARD_RADIUS = '18px';
-const CARD_SHADOW = '0 18px 40px rgba(31, 16, 56, 0.18)';
+const CARD_SHADOW = '0 18px 40px rgba(17, 24, 39, 0.18)';
 
 /**
  * App-wide toast messages (rounded card, top right) and confirm boxes (rounded card, centre of the screen).
@@ -88,7 +88,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 borderRadius: CARD_RADIUS,
                 boxShadow: CARD_SHADOW,
                 border: '1px solid',
-                borderColor: ask?.danger ? '#F7C9C9' : '#E6DDF0',
+                borderColor: ask?.danger ? '#F7C9C9' : '#E9EAEE',
                 borderTop: '4px solid',
                 borderTopColor: ask?.danger ? 'error.main' : 'primary.main',
               },
@@ -107,7 +107,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                   placeItems: 'center',
                   bgcolor: (t) => ask?.danger
                     ? (t.palette.mode === 'dark' ? 'rgba(220, 38, 38, 0.20)' : '#FDECEC')
-                    : (t.palette.mode === 'dark' ? 'rgba(181, 89, 192, 0.20)' : '#F3ECF7'),
+                    : (t.palette.mode === 'dark' ? 'rgba(245, 130, 32, 0.20)' : '#FDEFE2'),
                   color: ask?.danger ? 'error.main' : 'primary.main',
                 }}
               >

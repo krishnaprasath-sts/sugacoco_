@@ -57,6 +57,56 @@ adminRouter.get('/summary', async (req, res) => {
   });
 });
 
+/**
+ * Figures for the MD/Admin dashboard: order counts per manufacturing unit and stage, new orders this month
+ * and last month, the newest orders and the shipments on the way. `?unit=` narrows the two lists to one unit;
+ * the counts always cover every unit (the page adds them up itself). No prices in here.
+ */
+adminRouter.get('/dashboard', async (req, res) => {
+  const unit = typeof req.query.unit === 'string' && req.query.unit.trim() ? req.query.unit.trim().slice(0, 100) : null;
+  const unitSql = unit ? 'AND o.manufacturing_unit = ?' : '';
+  const unitArg = unit ? [unit] : [];
+  const [byUnit] = await pool.query<RowDataPacket[]>(
+    'SELECT manufacturing_unit AS unit, status, COUNT(*) AS n FROM orders GROUP BY manufacturing_unit, status',
+  );
+  const [monthly] = await pool.query<RowDataPacket[]>(
+    `SELECT manufacturing_unit AS unit,
+            SUM(created_at >= DATE_FORMAT(UTC_DATE(), '%Y-%m-01')) AS thisMonth,
+            SUM(created_at < DATE_FORMAT(UTC_DATE(), '%Y-%m-01')) AS lastMonth
+     FROM orders
+     WHERE status <> 'CANCELLED' AND created_at >= DATE_SUB(DATE_FORMAT(UTC_DATE(), '%Y-%m-01'), INTERVAL 1 MONTH)
+     GROUP BY manufacturing_unit`,
+  );
+  const [recent] = await pool.query<RowDataPacket[]>(
+    `SELECT o.id, o.order_no AS orderNo, o.status, o.manufacturing_unit AS unit, o.expected_ready_date AS expectedReadyDate,
+            o.created_at AS createdAt, c.company_name AS customerName,
+            (SELECT i.product_name FROM order_items i WHERE i.order_id = o.id ORDER BY i.id LIMIT 1) AS product,
+            (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id) AS items
+     FROM orders o JOIN customers c ON c.id = o.customer_id
+     WHERE 1 = 1 ${unitSql} ORDER BY o.id DESC LIMIT 6`,
+    unitArg,
+  );
+  const [transit] = await pool.query<RowDataPacket[]>(
+    `SELECT o.id, o.order_no AS orderNo, o.status, o.manufacturing_unit AS unit, c.company_name AS customerName,
+            o.destination_port AS destinationPort, o.destination_country AS destinationCountry,
+            (SELECT b.vessel_name FROM container_bookings b WHERE b.order_id = o.id AND b.vessel_name IS NOT NULL AND b.vessel_name <> '' ORDER BY b.id LIMIT 1) AS vessel,
+            (SELECT b.port_of_loading FROM container_bookings b WHERE b.order_id = o.id AND b.port_of_loading IS NOT NULL AND b.port_of_loading <> '' ORDER BY b.id LIMIT 1) AS portOfLoading,
+            (SELECT b.port_of_discharge FROM container_bookings b WHERE b.order_id = o.id AND b.port_of_discharge IS NOT NULL AND b.port_of_discharge <> '' ORDER BY b.id LIMIT 1) AS portOfDischarge,
+            (SELECT MAX(b.gate_in_date) FROM container_bookings b WHERE b.order_id = o.id) AS gateInDate,
+            (SELECT COUNT(*) FROM container_bookings b WHERE b.order_id = o.id) AS containers
+     FROM orders o JOIN customers c ON c.id = o.customer_id
+     WHERE o.status IN ('AWAITING_DOCUMENT_RELEASE','AWAITING_DELIVERY') ${unitSql}
+     ORDER BY o.status_changed_at DESC LIMIT 5`,
+    unitArg,
+  );
+  res.json({
+    byUnit: byUnit.map((r) => ({ unit: r.unit as string | null, status: r.status as OrderStatus, n: Number(r.n) })),
+    monthly: monthly.map((r) => ({ unit: r.unit as string | null, thisMonth: Number(r.thisMonth), lastMonth: Number(r.lastMonth) })),
+    recent: recent.map((r) => ({ ...r, items: Number(r.items) })),
+    transit: transit.map((r) => ({ ...r, containers: Number(r.containers) })),
+  });
+});
+
 /** Open orders with the department that must act and how long they have waited. */
 adminRouter.get('/pending', async (_req, res) => {
   const [rows] = await pool.query<RowDataPacket[]>(

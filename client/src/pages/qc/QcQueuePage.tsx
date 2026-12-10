@@ -152,7 +152,7 @@ export default function QcDashboardPage() {
 
       <Grid container spacing={2.5} sx={{ mb: 4 }}>
         {[
-          { label: 'Not started', color: 'violet' as const, icon: <HourglassEmptyOutlined />, value: count((r) => r.status === 'AWAITING_QC') },
+          { label: 'Not started', color: 'slate' as const, icon: <HourglassEmptyOutlined />, value: count((r) => r.status === 'AWAITING_QC') },
           { label: 'In production', color: 'teal' as const, icon: <PrecisionManufacturingOutlined />, value: count((r) => r.status === 'QC_IN_PROGRESS') },
           { label: 'Waiting for materials', color: 'olive' as const, icon: <LocalShippingOutlined />, value: count((r) => r.status === 'WAITING_FOR_MATERIALS') },
           { label: 'Quality check', color: 'green' as const, icon: <FactCheckOutlined />, value: count((r) => r.status === 'AWAITING_QUALITY_CHECK') },

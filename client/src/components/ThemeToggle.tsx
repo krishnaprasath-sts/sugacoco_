@@ -19,7 +19,7 @@ export default function ThemeToggle() {
           color: isDark ? '#FBBF24' : 'text.primary',
           transition: 'transform 180ms ease, color 150ms ease, background-color 150ms ease',
           '&:hover': {
-            bgcolor: isDark ? 'rgba(251, 191, 36, 0.12)' : 'rgba(107, 33, 112, 0.06)',
+            bgcolor: isDark ? 'rgba(251, 191, 36, 0.12)' : 'rgba(17, 24, 39, 0.05)',
             color: isDark ? '#FCD34D' : 'primary.main',
             transform: 'scale(1.08)',
           },

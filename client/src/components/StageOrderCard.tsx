@@ -22,7 +22,7 @@ export default function StageOrderCard({ row, meta, chips, action, highlight }: 
         ...(highlight ? { border: '2px solid', borderColor: 'error.main' } : {}),
         transition: 'box-shadow 260ms cubic-bezier(0.16, 1, 0.3, 1), transform 260ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease',
         '&:hover': {
-          boxShadow: '0 10px 28px rgba(31, 16, 56, 0.10)',
+          boxShadow: '0 10px 28px rgba(17, 24, 39, 0.10)',
         },
       }}
     >

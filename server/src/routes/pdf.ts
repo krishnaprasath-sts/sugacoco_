@@ -15,9 +15,14 @@ import { parseList } from '../services/orders.js';
 
 export const pdfRouter = Router();
 
-const PLUM = '#6B2170';
+// Brand colours, taken from the logo: orange for bands and rules, a deeper orange for text on white,
+// charcoal for the table header.
+const ORANGE = '#F58220';
+const ACCENT = '#C2540A';
+const ACCENT_DARK = '#9A4208';
+const INK = '#2B2B2B';
 const GREY = '#6B7280';
-const LINE = '#E3DFEA';
+const LINE = '#E5E7EB';
 
 // Built-in PDF fonts have no ₹ glyph, so amounts print with the code: "INR 1,20,000.00", "USD 120,000.00".
 // Rupees group the Indian way (lakh, crore); dollars and euros the international way.
@@ -107,12 +112,12 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
   const W = R - L;
 
   // Header: logo + company on the left, document title on the right.
-  doc.rect(0, 0, doc.page.width, 6).fill(PLUM);
+  doc.rect(0, 0, doc.page.width, 6).fill(ORANGE);
   if (hasLogo) {
     doc.image(LOGO_PATH, L, 22, { height: 48 });
     doc.fillColor('#111827').font('Helvetica-Bold').fontSize(10).text(env.company.name, L, 76, { width: W / 2 });
   } else {
-    doc.fillColor(PLUM).font('Helvetica-Bold').fontSize(18).text(env.company.name, L, 28, { width: W / 2 });
+    doc.fillColor(ACCENT).font('Helvetica-Bold').fontSize(18).text(env.company.name, L, 28, { width: W / 2 });
   }
   doc.fillColor(GREY).font('Helvetica').fontSize(8.5);
   const companyLines = [
@@ -144,7 +149,7 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
   y += 12;
 
   // Bill to
-  doc.fillColor(PLUM).font('Helvetica-Bold').fontSize(9).text(isPi ? 'BILL TO' : 'PREPARED FOR', L, y);
+  doc.fillColor(ACCENT).font('Helvetica-Bold').fontSize(9).text(isPi ? 'BILL TO' : 'PREPARED FOR', L, y);
   doc.fillColor('#111827').fontSize(11).text(String(o.company_name), L, y + 13, { width: W });
   doc.font('Helvetica').fontSize(9).fillColor('#374151');
   const addr = [
@@ -169,7 +174,7 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
   let shipBottom = y;
   if (shipment.length) {
     const sx = L + W / 2 + 10;
-    doc.fillColor(PLUM).font('Helvetica-Bold').fontSize(9).text('SHIPMENT', sx, y);
+    doc.fillColor(ACCENT).font('Helvetica-Bold').fontSize(9).text('SHIPMENT', sx, y);
     let sy = y + 14;
     for (const [k, v] of shipment) {
       doc.fillColor(GREY).font('Helvetica').fontSize(9).text(`${k}:`, sx, sy, { width: 95 });
@@ -197,7 +202,7 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
     ...priceCols,
   ];
   const drawHead = () => {
-    doc.rect(L, y, W, 22).fill(PLUM);
+    doc.rect(L, y, W, 22).fill(INK);
     let x = L;
     doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(8.5);
     for (const c of cols) {
@@ -218,7 +223,7 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
       y = 40;
       drawHead();
     }
-    if (i % 2) doc.rect(L, y, W, h).fill('#FAF8FC');
+    if (i % 2) doc.rect(L, y, W, h).fill('#FAFAFB');
     let x = L;
     const cells = [String(i + 1), '', String(it.hsn_code ?? '—'), qty(it.quantity), String(it.unit), num(it.unit_price, o.currency), num(it.line_total, o.currency)];
     cols.forEach((c, ci) => {
@@ -255,8 +260,8 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
     }
     const tx = L + W / 2;
     for (const [k, v, bold] of rows) {
-      if (bold) doc.rect(tx, y - 4, W / 2, 22).fill('#F3EEF7');
-      doc.fillColor(bold ? PLUM : '#374151').font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 10.5 : 9);
+      if (bold) doc.rect(tx, y - 4, W / 2, 22).fill('#FFF4EA');
+      doc.fillColor(bold ? ACCENT_DARK : '#374151').font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 10.5 : 9);
       doc.text(k, tx + 8, y + 2, { width: W / 4 });
       doc.text(v, tx + W / 4, y + 2, { width: W / 4 - 8, align: 'right' });
       y += bold ? 24 : 16;
@@ -267,7 +272,7 @@ pdfRouter.get('/orders/:id/pdf/:type', requireAuth, async (req, res) => {
 
   const section = (head: string, body: string | null) => {
     if (!body) return;
-    doc.fillColor(PLUM).font('Helvetica-Bold').fontSize(9).text(head, L, y);
+    doc.fillColor(ACCENT).font('Helvetica-Bold').fontSize(9).text(head, L, y);
     doc.fillColor('#374151').font('Helvetica').fontSize(9).text(body, L, doc.y + 3, { width: W });
     y = doc.y + 12;
   };

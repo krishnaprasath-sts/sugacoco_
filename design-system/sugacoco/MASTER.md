@@ -1,9 +1,11 @@
 # Sugacoco Design System (Master)
 
-Visual style follows the **Chola CRM** reference screenshots supplied by the client (2026-10-28):
-dashboard, Manage Customer table, and Invoice Report filter form. Only the look is copied; screens and data are Sugacoco's.
-This replaces the earlier green / triple-colour style. Page-specific rules go in `pages/<page>.md`.
-Tokens live in `client/src/theme.ts` (BRAND, SIDEBAR_GRADIENT, ACTIVE_PILL, STAT_GRADIENTS).
+Colours come from the **Sugacoco logo**: its orange and its charcoal background (client request, 2026-12-10).
+The MD/Admin dashboard layout follows the mockup the client sent the same day (unit cards, soft stat tiles,
+charts, recent orders, shipment tracker). Only the look is copied: every number on screen is real order data,
+and the menu lists only screens that exist.
+This replaces the plum "Chola CRM" style of 2026-10-28. Page-specific rules go in `pages/<page>.md`.
+Tokens live in `client/src/theme.ts` (BRAND, SIDEBAR_GRADIENT, ACTIVE_PILL, STAT_COLORS).
 
 ## Product
 Internal B2B order workflow (PI → payment → QC → packaging → documentation → closure) for 6 roles.
@@ -16,36 +18,45 @@ Daily desktop tool; MD/Admin also uses it on mobile.
 - Do not add hard-coded heights above 40px on desktop.
 
 ## Layout
-- **Sidebar** (280px): dark plum vertical gradient #4B1863 → #2A1036, white text.
-  Logo in a white rounded box. Uppercase letter-spaced section labels (HOME, ADMINISTRATION).
-  Active item = violet gradient pill (#8E3FB0 → #7C5CE6) with soft glow. Footer line with app + role.
+- **Sidebar** (236px): charcoal #2B2B2B → #1F1F1F, white text. It starts in the logo's own background colour,
+  so the logo sits in it without a box. Uppercase letter-spaced section labels.
+  Active item = solid logo-orange pill (#F58220) with **dark** text (white on this orange is only 2.6:1).
   Hamburger hides the sidebar on desktop (remembered per browser) and opens a drawer on mobile.
-- **Top bar** (84px, white, thin bottom border): grey rounded-square hamburger, centred date-time pill (#F1F0F6),
-  right side name + role and a plum avatar with shadow.
-- **Background** #F4F5FA. Page padding 36px desktop, 16px mobile.
-- **Page header**: small grey overline (section name) above a bold 28px title; primary action on the right.
+- **Top bar** (64px, white, thin bottom border): hamburger, centred date-time pill, theme switch, bell,
+  name + role and a charcoal avatar (orange in dark mode).
+- **Background** #F5F6F8. Page padding 24px desktop, 16px mobile.
+- **Page header**: bold title, grey line under it; primary action or filter on the right.
+- **MD/Admin dashboard** (`pages/admin/AdminDashboard.tsx`): manufacturing-unit cards with flags (click = filter),
+  five stat tiles, "Order progress" stacked columns (stage × unit), "Orders by unit" donut, recent orders,
+  right column with notifications, shipment tracker and the brand panel, quick actions, then teams and money.
 
 ## Colour
 | Token | Value | Use |
 |---|---|---|
-| primary (plum) | #6B2170 | Buttons, table header, avatar, focus |
-| primary.dark | #4A1650 | Hover |
-| secondary (violet) | #7C5CE6 | Active nav pill end |
-| background | #F4F5FA | App background |
+| brand orange | #F58220 | Active menu item, accents; primary in dark mode (dark text on it) |
+| primary (deep orange) | #C2540A | Buttons, links, focus on white (white text 4.6:1; 4.6:1 as text on white) |
+| primary.dark | #9A4208 | Hover, order-number links |
+| ink (charcoal) | #2B2B2B / #1F1F1F | Sidebar, avatar, brand panel |
+| background | #F5F6F8 | App background |
 | paper | #FFFFFF | Cards |
 | text | #111827 / #4B5563 | Body / secondary |
 | error / warning / info / success | #DC2626 / #B45309 / #2563EB / #15803D | Status |
-Stat card gradients: green, olive, pink, violet, teal (white text passes contrast on all).
+Dark mode: neutral charcoal surfaces (#141414 page, #1E1E1E cards), orange #F58220 as primary.
+Stat tiles (`StatCard`): a soft tint of one colour (orange, green, olive, pink, slate, teal, blue) with a round icon;
+numbers and labels stay in the text colours.
+Chart series (`SERIES` in `components/Charts.tsx`): fixed order, one colour per manufacturing unit by its place in
+the Dropdown Lists; "Not set" is grey. Never colour by rank.
 Status chips always show a text label, never colour alone.
 
 ## Shape & surfaces
-- Cards: 24px radius, white, soft shadow `0 10px 30px rgba(31,16,56,0.06)`, faint 1px border.
-- Buttons: pill (999px). Primary is solid plum with a plum shadow; outlined is white with light border.
-- Inputs: 14px radius, white, 48px tall, light border #E3DFEA, plum focus ring. **Label above the input** (not floating).
-- Tables: plum header row, white bold header text, rounded top corners, light row dividers, lavender row hover.
+- Cards: 18px radius, white, soft neutral shadow, faint 1px border.
+- Buttons: pill (999px). Primary is solid deep orange with an orange shadow; outlined is white with light border.
+- Inputs: 12px radius, white, light border, orange focus ring. **Label above the input** (not floating).
+- Tables: light grey header row (#F3F4F6) with dark grey bold text, rounded top corners, light row dividers.
   Row actions are tinted square icon buttons (edit = blue tint, destructive = red tint).
-- Dialogs: 24px radius, large soft shadow.
-- In `sx`, write radius as a px string ('24px'): numeric values are multiplied by the 14px theme radius.
+- Dialogs: 18px radius, large soft shadow.
+- In `sx`, write radius as a px string ('18px'): numeric values are multiplied by the theme radius.
+  The same goes for `width: 1` / `height: 1` (they mean 100%): write '1px'.
 
 ## Typography
 - DM Sans (self-hosted via @fontsource-variable/dm-sans). Titles 700, body 400/500.

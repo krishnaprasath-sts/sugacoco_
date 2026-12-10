@@ -18,7 +18,7 @@ export default function TrackingPage() {
 
   return (
     <ThemeProvider theme={LIGHT_THEME}>
-      <Box sx={{ minHeight: '100dvh', bgcolor: '#F4F5FA', color: '#111827' }}>
+      <Box sx={{ minHeight: '100dvh', bgcolor: '#F5F6F8', color: '#111827' }}>
       <Box sx={{ background: SIDEBAR_GRADIENT, color: '#fff', px: 2, pt: 3, pb: 10 }}>
         <Box sx={{ maxWidth: 720, mx: 'auto' }}>
           <Logo height={52} />

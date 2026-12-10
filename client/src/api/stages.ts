@@ -304,6 +304,44 @@ export type AdminSummary = {
   pendingVerification: { currency: string; type: 'ADVANCE' | 'BALANCE'; n: number; amount: string }[];
 };
 export const useAdminSummary = () => useQuery({ queryKey: ['admin', 'summary'], queryFn: () => api<AdminSummary>('/admin/summary') });
+/** MD/Admin dashboard: counts per manufacturing unit and stage, plus the newest orders and the shipments on the way. */
+export type AdminDashboard = {
+  byUnit: { unit: string | null; status: OrderStatus; n: number }[];
+  /** Orders registered this month and last month (cancelled ones left out). */
+  monthly: { unit: string | null; thisMonth: number; lastMonth: number }[];
+  recent: {
+    id: number;
+    orderNo: string;
+    status: OrderStatus;
+    unit: string | null;
+    expectedReadyDate: string | null;
+    createdAt: string;
+    customerName: string;
+    product: string | null;
+    items: number;
+  }[];
+  transit: {
+    id: number;
+    orderNo: string;
+    status: OrderStatus;
+    unit: string | null;
+    customerName: string;
+    destinationPort: string | null;
+    destinationCountry: string | null;
+    vessel: string | null;
+    portOfLoading: string | null;
+    portOfDischarge: string | null;
+    gateInDate: string | null;
+    containers: number;
+  }[];
+};
+/** `unit` narrows the two lists (newest orders, shipments); the counts always cover every unit. */
+export const useAdminDashboard = (unit = '') =>
+  useQuery({
+    queryKey: ['admin', 'dashboard', unit],
+    placeholderData: keepPreviousData,
+    queryFn: () => api<AdminDashboard>(`/admin/dashboard${unit ? `?unit=${encodeURIComponent(unit)}` : ''}`),
+  });
 export type PendingRow = {
   id: number;
   orderNo: string;

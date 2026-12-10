@@ -61,7 +61,7 @@ export default function MoneySummary({ pendingLink }: { pendingLink?: string }) 
       to: pendingCount ? pendingLink : undefined,
     },
     { label: 'Balance to collect', color: 'olive' as const, icon: <LocalShippingOutlined />, value: amount(data?.balanceDue.amount), hint: `Loaded · ${n(data?.balanceDue.count ?? 0, 'order')}` },
-    { label: 'Total outstanding', color: 'violet' as const, icon: <AccountBalanceWalletOutlined />, value: amount(data?.outstanding.amount), hint: `Open orders · ${n(data?.outstanding.count ?? 0, 'order')}` },
+    { label: 'Total outstanding', color: 'slate' as const, icon: <AccountBalanceWalletOutlined />, value: amount(data?.outstanding.amount), hint: `Open orders · ${n(data?.outstanding.count ?? 0, 'order')}` },
   ];
   return (
     <>

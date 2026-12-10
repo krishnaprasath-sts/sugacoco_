@@ -31,7 +31,7 @@ import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded';
 import { useLogout, useMe } from '../auth/useAuth';
 import { navFor, SHARED_SECTIONS, type NavItem, type NavMenu } from '../nav/navConfig';
 import Logo from '../components/Logo';
-import { ACTIVE_PILL, BRAND, SIDEBAR_GRADIENT } from '../theme';
+import { ACTIVE_PILL, ACTIVE_PILL_TEXT, BRAND, SIDEBAR_GRADIENT } from '../theme';
 import { revealApp } from '../lib/appShell';
 
 const DRAWER_WIDTH = 236;
@@ -53,11 +53,12 @@ const NAV_ITEM_SX = {
   },
   '&.Mui-selected, &.Mui-selected:hover': {
     background: ACTIVE_PILL,
-    color: '#FFFFFF',
-    boxShadow: '0 8px 20px rgba(124, 92, 230, 0.35)',
+    color: ACTIVE_PILL_TEXT,
+    boxShadow: '0 8px 20px rgba(245, 130, 32, 0.30)',
     transform: 'none',
   },
-  '&.Mui-selected .MuiListItemIcon-root': { color: '#FFFFFF' },
+  '&.Mui-selected .MuiListItemText-primary': { fontWeight: 700 },
+  '&.Mui-selected .MuiListItemIcon-root': { color: ACTIVE_PILL_TEXT },
   '&.Mui-focusVisible': { outline: '2px solid #FFFFFF', outlineOffset: 2 },
 } as const;
 
@@ -89,7 +90,7 @@ const CLOCK_SX = {
   px: 2,
   py: 0.75,
   borderRadius: 999,
-  bgcolor: (theme: Theme) => (theme.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.06)' : '#F1F0F6'),
+  bgcolor: (theme: Theme) => (theme.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.06)' : '#F1F2F4'),
   color: 'text.primary',
   fontSize: 12.5,
   whiteSpace: 'nowrap',
@@ -332,12 +333,12 @@ export default function AppLayout() {
               sx={{
                 width: 38,
                 height: 38,
-                bgcolor: BRAND.plum,
-                // MUI's Avatar takes its text colour from the page background, which is near-black in dark mode.
-                color: '#FFFFFF',
+                // Charcoal like the logo; in dark mode the top bar is charcoal too, so the avatar turns orange.
+                bgcolor: (t) => (t.palette.mode === 'dark' ? BRAND.orange : BRAND.ink),
+                color: (t) => (t.palette.mode === 'dark' ? BRAND.inkDeep : '#FFFFFF'),
                 fontSize: 14,
                 fontWeight: 700,
-                boxShadow: '0 6px 16px rgba(107,33,112,0.35)',
+                boxShadow: '0 6px 16px rgba(17,24,39,0.22)',
               }}
             >
               {initials(user.name)}
